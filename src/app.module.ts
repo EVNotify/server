@@ -13,6 +13,7 @@ import { ServeStaticModule } from '@nestjs/serve-static';
 import { join } from 'path';
 import { TripNotifyModule } from './tripnotify/tripnotify.module';
 import { StationsModule } from './stations/stations.module';
+import { IntegrationsModule } from './integrations/integrations.module';
 
 @Module({
   imports: [
@@ -28,6 +29,7 @@ import { StationsModule } from './stations/stations.module';
     NotificationsModule,
     TripNotifyModule,
     StationsModule,
+    IntegrationsModule,
     ServeStaticModule.forRoot({
       rootPath: join(__dirname, '..', 'public'),
       serveRoot: '/frontend',
