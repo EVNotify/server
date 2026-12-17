@@ -44,6 +44,28 @@ $ npm run start:dev
 $ npm run start:prod
 ```
 
+## Home Assistant telemetry
+
+`GET /integrations/homeassistant/:akey?includeLocation=false` uses the existing
+`Authorization: <akey> <token>` header and responds with
+`{ premium, premiumUntil, data }`. Free accounts receive only `data.soc`,
+`timestamp`, and `updatedAt`. SOC uses display SOC, falling back to BMS SOC;
+zero is preserved. Accounts without uploads receive `soc: null` and no timestamps.
+
+Active Premium adds the existing vehicle telemetry fields. GPS coordinates,
+altitude, and accuracy additionally require `includeLocation=true`. Entitlement
+is checked on every request; expiry returns the free subset rather than an
+authentication error. Responses use `Cache-Control: no-store`. Existing app APIs
+are unchanged. The standalone Home Assistant integration polls once per minute.
+
+Deploy this endpoint before releasing the integration. Verify both tiers using
+disposable accounts, including expiry/renewal and location opt-in. The endpoint's
+HTTP tests use mocked services and do not require MongoDB:
+
+```bash
+npm test -- --runInBand integrations/homeassistant.controller.spec.ts
+```
+
 ## TripNotify live updates
 
 Owners can list and manage all their own trips, including scheduled and expired
