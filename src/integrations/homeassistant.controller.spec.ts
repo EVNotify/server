@@ -1,4 +1,4 @@
-import { INestApplication } from '@nestjs/common';
+import { INestApplication, ValidationPipe } from '@nestjs/common';
 import { Test } from '@nestjs/testing';
 import * as request from 'supertest';
 import { AccountService } from '../account/account.service';
@@ -42,6 +42,16 @@ describe('Home Assistant endpoint (HTTP)', () => {
       ],
     }).compile();
     app = module.createNestApplication();
+    app.useGlobalPipes(
+      new ValidationPipe({
+        transform: true,
+        transformOptions: {
+          enableImplicitConversion: true,
+        },
+        disableErrorMessages: process.env.NODE_ENV === 'prod',
+        whitelist: true,
+      }),
+    );
     await app.init();
   });
   beforeEach(() => {
@@ -114,7 +124,7 @@ describe('Home Assistant endpoint (HTTP)', () => {
       expect('latitude' in body.data).toBe(active);
     }
   });
-  it('rejects missing credentials, bad tokens, mismatched AKeys and invalid query values', async () => {
+  it('rejects missing credentials, bad tokens and mismatched AKeys', async () => {
     await request(app.getHttpServer())
       .get('/integrations/homeassistant/123456')
       .expect(401);
@@ -126,7 +136,17 @@ describe('Home Assistant endpoint (HTTP)', () => {
       .get('/integrations/homeassistant/654321')
       .set('Authorization', `123456 ${token}`)
       .expect(403);
-    await get('?includeLocation=yes').expect(400);
+  });
+  it('treats a non-true GPS query value as false with production validation', async () => {
+    premiumService.getExpiryDate.mockResolvedValue(
+      new Date(Date.now() + 3600000),
+    );
+    const { body } = await get('?includeLocation=yes').expect(200);
+    expect(body.premium).toBe(true);
+    expect(body.data).toMatchObject({ soc: 0, socBMS: 42, charging: false });
+    for (const field of ['latitude', 'longitude', 'altitude', 'accuracy']) {
+      expect(body.data).not.toHaveProperty(field);
+    }
   });
   it('does not grant access when entitlement lookup fails', async () => {
     premiumService.getExpiryDate.mockRejectedValue(
