@@ -26,7 +26,7 @@ export class TelegramService implements OnModuleDestroy {
       return;
     }
     this.bot = new TelegramBot(process.env.TELEGRAM_BOT_TOKEN, {
-      polling: process.env.TELEGRAM_POLLING_ENABLED !== 'false',
+      polling: true,
       // The bot supplies the URL for each request.
       request: { timeout: 30_000 } as TelegramBot.ConstructorOptions['request'],
     });

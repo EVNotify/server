@@ -93,10 +93,6 @@ describe('notification settings, ingestion and delivery', () => {
 
   beforeAll(async () => {
     await ConfigModule.forRoot();
-    process.env.NOTIFICATION_WORKER_ENABLED = 'false';
-    process.env.NOTIFICATION_EVENT_HANDLERS =
-      'CHARGE_ABORTED,CHARGING_OFFLINE,LOG_FINISHED,WEEKLY_SUMMARY';
-    process.env.PUSH_NOTIFICATIONS_ENABLED = 'false';
     delete process.env.TELEGRAM_BOT_TOKEN;
     const module = await Test.createTestingModule({
       imports: [
@@ -149,8 +145,6 @@ describe('notification settings, ingestion and delivery', () => {
 
   beforeEach(async () => {
     jest.clearAllMocks();
-    process.env.NOTIFICATION_WORKER_ENABLED = 'false';
-    process.env.PUSH_NOTIFICATIONS_ENABLED = 'false';
     await Promise.all([
       intents.deleteMany({}),
       deliveries.deleteMany({}),
@@ -243,6 +237,11 @@ describe('notification settings, ingestion and delivery', () => {
       email: 'test@example.com',
       telegram: 123,
     });
+    await app.get(InstallationsService).put(user.akey, randomUUID(), {
+      token: 'mock-device-for-recovery',
+      platform: 'android',
+      enabled: true,
+    });
     await tick();
     await sync(user.akey, { charging: true, socDisplay: 0, socBMS: 80 });
     await tick();
@@ -266,9 +265,6 @@ describe('notification settings, ingestion and delivery', () => {
       }),
     ).toBe(1);
     expect(await logModel.countDocuments({ akey: user.akey })).toBe(1);
-    await worker.run();
-    expect(email.send).toHaveBeenCalledTimes(0);
-    process.env.NOTIFICATION_WORKER_ENABLED = 'true';
     const second = new NotificationWorker(
       intents,
       deliveries,
@@ -282,7 +278,8 @@ describe('notification settings, ingestion and delivery', () => {
     await Promise.all([worker.run(), second.run()]);
     expect(email.send).toHaveBeenCalledTimes(1);
     expect(telegram.send).toHaveBeenCalledTimes(1);
-    expect(await deliveries.countDocuments({ status: 'sent' })).toBe(2);
+    expect(push.send).toHaveBeenCalledTimes(1);
+    expect(await deliveries.countDocuments({ status: 'sent' })).toBe(3);
   });
 
   it('retries one provider and rejects a stale worker completion', async () => {
@@ -291,6 +288,15 @@ describe('notification settings, ingestion and delivery', () => {
       email: 'retry@example.com',
       telegram: 456,
     });
+    await app.get(InstallationsService).put(user.akey, randomUUID(), {
+      token: 'mock-device-for-missing-credentials',
+      platform: 'android',
+      enabled: true,
+    });
+    push.send.mockResolvedValueOnce({
+      status: 'permanent',
+      category: 'configuration',
+    });
     await tick();
     await crossing(user.akey);
     telegram.send.mockResolvedValueOnce({
@@ -298,8 +304,11 @@ describe('notification settings, ingestion and delivery', () => {
       category: 'rate_limit',
       retryAfterMs: 120_000,
     });
-    process.env.NOTIFICATION_WORKER_ENABLED = 'true';
     await worker.run();
+    expect(await deliveries.findOne({ channel: 'push' })).toMatchObject({
+      status: 'failed',
+      failure: 'configuration',
+    });
     const retry = await deliveries.findOne({ channel: 'telegram' }).lean();
     expect(retry.status).toBe('pending');
     expect(+retry.dueAt).toBeGreaterThan(Date.now() + 100_000);
@@ -341,7 +350,6 @@ describe('notification settings, ingestion and delivery', () => {
     await settings.update(user.akey, {
       notificationEvents: { thresholdReached: false },
     });
-    process.env.NOTIFICATION_WORKER_ENABLED = 'true';
     await worker.run();
     expect(telegram.send).toHaveBeenCalledTimes(0);
     expect(await deliveries.countDocuments({ status: 'skipped' })).toBe(1);
@@ -400,13 +408,6 @@ describe('notification settings, ingestion and delivery', () => {
       platform: 'android',
       enabled: true,
     };
-    await http
-      .put(path(first))
-      .set('Authorization', owner(first))
-      .send(body)
-      .expect(503);
-    expect(await installations.countDocuments()).toBe(0);
-    process.env.PUSH_NOTIFICATIONS_ENABLED = 'true';
     await http.put(path(first)).send(body).expect(401);
     await http
       .put(path(first))
@@ -461,13 +462,11 @@ describe('notification settings, ingestion and delivery', () => {
     expect(
       (await installations.findOne({ installationId: id })).invalidatedAt,
     ).toBeNull();
-    process.env.NOTIFICATION_WORKER_ENABLED = 'true';
     await worker.run();
     expect(push.send).toHaveBeenCalledTimes(0);
     expect(
       await deliveries.countDocuments({ status: 'skipped', channel: 'push' }),
     ).toBe(1);
-    process.env.PUSH_NOTIFICATIONS_ENABLED = 'false';
     await http
       .delete(path(first))
       .set('Authorization', owner(first))
@@ -531,7 +530,6 @@ describe('notification settings, ingestion and delivery', () => {
     const service = app.get(InstallationsService);
     await crossing(user.akey);
     await tick();
-    process.env.PUSH_NOTIFICATIONS_ENABLED = 'true';
     await service.put(user.akey, randomUUID(), {
       token: 'new-device',
       platform: 'ios',
@@ -555,7 +553,6 @@ describe('notification settings, ingestion and delivery', () => {
     );
     await http.get(url).query({ token: user.token }).expect(204);
     expect((await settings.notificationSettings(user.akey)).email).toBeNull();
-    process.env.NOTIFICATION_WORKER_ENABLED = 'true';
     await worker.run();
     expect(email.send).toHaveBeenCalledTimes(0);
     expect(await deliveries.countDocuments({ status: 'skipped' })).toBe(1);

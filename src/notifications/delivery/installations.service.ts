@@ -2,7 +2,6 @@ import {
   ConflictException,
   Injectable,
   NotFoundException,
-  ServiceUnavailableException,
 } from '@nestjs/common';
 import { InjectModel } from '@nestjs/mongoose';
 import { randomUUID } from 'crypto';
@@ -13,7 +12,7 @@ import {
   Installation,
   Platform,
 } from './notification.models';
-import { duplicateKey, pushEnabled } from './notification-policy';
+import { duplicateKey } from './notification-policy';
 import { NotificationStore } from './notification-store';
 
 export interface InstallationInput {
@@ -46,9 +45,6 @@ export class InstallationsService {
   }
 
   async put(akey: string, installationId: string, input: InstallationInput) {
-    if (!pushEnabled()) {
-      throw new ServiceUnavailableException('Push registration is unavailable');
-    }
     await this.ready();
     const accountId = await this.store.owner(akey);
     if (!accountId) {

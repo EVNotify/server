@@ -1,3 +1,4 @@
+import { initializeApp } from 'firebase-admin/app';
 import { Types } from 'mongoose';
 import { AccountService } from '../../account/account.service';
 import { LANGUAGES } from '../../settings/entities/language.entity';
@@ -13,13 +14,8 @@ import { TelegramService } from './telegram.service';
 import { TelegramStrategy } from './telegram.strategy';
 
 jest.mock('firebase-admin/app', () => ({
-  applicationDefault: jest.fn().mockReturnValue({
-    getAccessToken: jest
-      .fn()
-      .mockResolvedValue({ access_token: 'mock-access-token' }),
-  }),
   getApps: jest.fn().mockReturnValue([]),
-  initializeApp: jest.fn().mockImplementation((options) => ({ options })),
+  initializeApp: jest.fn(),
 }));
 
 describe('notification providers', () => {
@@ -44,6 +40,8 @@ describe('notification providers', () => {
   } as unknown as AccountService;
   const env = { ...process.env };
   let transport: jest.SpyInstance;
+  const getAccessToken = jest.fn();
+  const initializeFirebase = jest.mocked(initializeApp);
 
   const context = {
     intent,
@@ -61,7 +59,13 @@ describe('notification providers', () => {
     transport = jest.spyOn(global, 'fetch');
     process.env.RESEND_API_KEY = 'mock-api-key';
     process.env.MAIL_SENDER_ADDRESS = 'sender@example.com';
-    process.env.FIREBASE_PROJECT_ID = 'mock-project';
+    getAccessToken
+      .mockReset()
+      .mockResolvedValue({ access_token: 'mock-access-token' });
+    initializeFirebase.mockReset().mockReturnValue({
+      name: 'evnotify-push',
+      options: { credential: { getAccessToken } },
+    });
   });
 
   afterEach(() => {
@@ -150,7 +154,11 @@ describe('notification providers', () => {
     await expect(strategy.send(pushContext)).resolves.toEqual({
       status: 'accepted',
     });
-    const [, options] = transport.mock.lastCall;
+    const [url, options] = transport.mock.lastCall;
+    expect(initializeFirebase).toHaveBeenCalledWith(undefined, 'evnotify-push');
+    expect(url).toBe(
+      'https://fcm.googleapis.com/v1/projects/evnotify-83da7/messages:send',
+    );
     const { message } = JSON.parse(options.body);
     expect(message.notification).toEqual({
       title: 'EVNotify',
@@ -191,5 +199,37 @@ describe('notification providers', () => {
       status: 'retry',
       retryAfterMs: 120_000,
     });
+  });
+
+  it('uses the project from the Firebase SDK configuration', async () => {
+    initializeFirebase.mockReturnValueOnce({
+      name: 'evnotify-push',
+      options: { projectId: 'staging-project', credential: { getAccessToken } },
+    });
+    const strategy = new PushStrategy({} as InstallationsService, translator);
+    transport.mockResolvedValueOnce(
+      new Response(JSON.stringify({ name: 'mock-message' })),
+    );
+    await expect(
+      strategy.send({
+        ...context,
+        destination: { token: 'mock-device-token' } as Installation,
+      }),
+    ).resolves.toEqual({ status: 'accepted' });
+    expect(transport.mock.lastCall[0]).toBe(
+      'https://fcm.googleapis.com/v1/projects/staging-project/messages:send',
+    );
+  });
+
+  it('reports missing Firebase credentials without attempting a push', async () => {
+    getAccessToken.mockRejectedValueOnce(new Error('Credentials unavailable'));
+    const strategy = new PushStrategy({} as InstallationsService, translator);
+    await expect(
+      strategy.send({
+        ...context,
+        destination: { token: 'mock-device-token' } as Installation,
+      }),
+    ).resolves.toEqual({ status: 'permanent', category: 'configuration' });
+    expect(transport).not.toHaveBeenCalled();
   });
 });

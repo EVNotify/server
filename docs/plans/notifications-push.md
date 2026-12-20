@@ -45,13 +45,12 @@ Add owner-authenticated routes under the existing notification API:
 
 ## Delivery and configuration
 
-- Add the Firebase Admin SDK and initialize one FCM client using deployment
-  application-default credentials and the correct Firebase project. Document
-  environment configuration using placeholders; commit no service-account keys.
-- Configure Firebase/APNs credentials for iOS and verify project/bundle/package
-  identifiers against the app's Android and iOS Firebase configuration. Keep push
-  registration and dispatch behind a `PUSH_NOTIFICATIONS_ENABLED` configuration
-  flag defaulting to false; disabled registration returns `503` without mutation.
+- Use Firebase Admin with application-default credentials. Target the app's
+  Firebase project, `evnotify-83da7`, by default. Use Firebase's standard
+  configuration for a separate staging project.
+- Configure APNs for iOS and verify project, bundle, and package identifiers
+  against the app's Firebase configuration. Users enable push by registering an
+  enabled installation. Firebase credential errors affect push delivery only.
 - For an enabled event, expand one push delivery per active, enabled installation
   using the foundation's unique `(intentId, channel, recipientKey)` constraint.
   Key the recipient by installation and token version so rotation invalidates
@@ -99,7 +98,7 @@ Implement in a separate app change after the server contract is available:
 
 - Route tests cover missing/invalid authentication, cross-account access,
   validation, idempotent PUT/DELETE, rotation, enable/disable, token conflicts,
-  account removal, and disabled-feature behaviour using isolated MongoDB.
+  account removal, and registration without rollout flags using isolated MongoDB.
 - Provider-mocked tests cover multiple devices/channels, retryable/permanent
   errors, invalidation races, deleted registrations, opted-out events, expiry,
   localization fallback, and payload/log contents. No unit test sends real pushes.
@@ -108,8 +107,6 @@ Implement in a separate app change after the server contract is available:
 - Before public rollout, use a dedicated staging Firebase project and consenting
   Android/iOS test devices to verify permissions, foreground/background/terminated
   delivery, taps, token refresh, denial, deactivation, logout, and account switching.
-- Deploy the registry and provider disabled, verify staging, then enable server
-  registration/dispatch before releasing the app activation control. Turning the
-  flag off must suppress pending push sends while leaving email/Telegram intact.
-  Retain registration and delivery data for diagnosis; no production send,
-  deployment, client implementation, or credential change is authorized here.
+- Verify the server contract on staging before releasing the app activation
+  control. Keep provider outcomes and registration records available to diagnose
+  delivery issues.

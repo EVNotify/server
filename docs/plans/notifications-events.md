@@ -146,10 +146,10 @@ Extend the existing authenticated `GET /settings/:akey` and
 
 ## Migration and rollout
 
-Deploy additive preferences with handlers disabled first. Missing preference
-fields use the defaults above without enabling new alerts. Enable only handlers
-whose templates, recovery, and tests are complete. Verify a controlled opt-in,
-delivery, and opt-out for each event. Keep QRNotify unavailable.
+Make all implemented events available automatically. Missing preferences use the
+defaults above so users choose whether to enable new alerts. Verify a controlled
+opt-in, delivery, and opt-out for each event. QRNotify requires its separate
+request flow.
 
 The current Flutter cleanup does not send these preferences and must keep its
 upcoming controls disabled. A later app change can enable supported controls

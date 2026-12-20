@@ -112,12 +112,10 @@ plan first, then [event preferences and alerts](notifications-events.md), then
 
 ## Migration and rollout
 
-- Create unique indexes before enabling workers. Choose and persist a deployment
-  activation timestamp; recovery must never enqueue historical occurrences from
-  before that timestamp. Preserve existing `thresholdReached` values and use
-  pre-deployment started sessions only for future, not-yet-recorded crossings.
-- Deploy intent acceptance/recovery before enabling provider dispatch. Verify one
-  controlled threshold send per configured channel, plus retry and suppression.
-- Monitor queued age, success/failure counts, retries, and expired leases. To stop
-  delivery, disable workers while retaining intents and existing data. No data
-  deletion, production notification, or deployment is authorized by this plan.
+- Start the delivery worker automatically. Create unique indexes before it
+  processes work. Persist an activation timestamp on first startup and use it to
+  prevent historical occurrences from entering the queue. Preserve recorded
+  threshold occurrences and allow future crossings in pre-deployment sessions.
+- Stop the old sender before starting the updated server. Verify a controlled
+  threshold send per connected channel, plus retry and suppression.
+- Monitor queued age, success and failure counts, retries, and expired leases.

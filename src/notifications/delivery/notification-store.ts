@@ -10,7 +10,7 @@ import {
   NotificationControl,
   Occurrence,
 } from './notification.models';
-import { duplicateKey, eventEnabled, optedIn } from './notification-policy';
+import { duplicateKey, optedIn } from './notification-policy';
 
 @Injectable()
 export class NotificationStore {
@@ -59,9 +59,6 @@ export class NotificationStore {
     accountId: Types.ObjectId,
     occurrence: Occurrence,
   ): Promise<boolean> {
-    if (!eventEnabled(occurrence.eventType)) {
-      return false;
-    }
     const activation = await this.control('notifications');
     if (
       (occurrence.eligibleAt ?? occurrence.eventAt) < activation.activatedAt

@@ -134,21 +134,19 @@ is eligible for its first attempt as soon as it is queued. A restart can cause
 a duplicate if the provider accepted a send before its result was saved.
 Resend uses a stable idempotency key to reduce that risk.
 
-- Set `NOTIFICATION_WORKER_ENABLED=true` to send alerts. It defaults to off while
-  the server continues recording eligible events. Enable it at cutover to keep
-  existing threshold alerts flowing. Ensure the old sender has stopped before
-  switching dispatch on. The server persists the activation time and suppresses
-  older occurrences. Check MongoDB index creation and queue recovery in staging.
-- `NOTIFICATION_EVENT_HANDLERS` is a comma-separated list of `CHARGE_ABORTED`,
-  `CHARGING_OFFLINE`, `LOG_FINISHED`, and `WEEKLY_SUMMARY`. Each also requires the
-  account's opt-in in `notificationEvents`. Weekly reports cover the preceding
-  UTC calendar week and are scheduled for Monday at 09:00 UTC. Threshold alerts
-  remain the default event. QR requests are unavailable.
-- Set `PUSH_NOTIFICATIONS_ENABLED=true` and `FIREBASE_PROJECT_ID` for FCM.
-  Provide application-default credentials through workload identity or an
-  external credentials file. Verify the Firebase project, Android package, iOS
-  bundle ID, and APNs configuration on consenting staging devices before rollout.
-  The app must register each installation explicitly.
-- Replicas share MongoDB delivery claims. Set `TELEGRAM_POLLING_ENABLED=false`
-  on replicas that should only send Telegram notifications. Monitor overdue
-  delivery age, expired claims, retry outcomes, and permanent failures.
+- The server starts delivery automatically. Keep the existing MongoDB and
+  provider settings when upgrading, and stop the old sender before starting the
+  updated server. The first startup records a cutoff to prevent historical alerts
+  from being sent. Verify a threshold crossing with a test account after cutover.
+- Users choose alert types in `notificationEvents` and receive them through their
+  connected email, Telegram, and push destinations. Threshold alerts are enabled
+  by default. Charge-abort alerts, offline warnings, session summaries, and
+  weekly summaries require an opt-in. Weekly reports are scheduled for Monday
+  at 09:00 UTC. QR requests are unavailable.
+- Push uses the app's Firebase project, `evnotify-83da7`. Supply application-default
+  credentials with permission to send FCM messages. A staging deployment can
+  select its project through Firebase's standard `FIREBASE_CONFIG`. Verify
+  Firebase and APNs on consenting Android and iOS devices. The app must register
+  each installation explicitly.
+- Replicas share MongoDB delivery claims. Monitor overdue delivery age, expired
+  claims, retries, and permanent failures.

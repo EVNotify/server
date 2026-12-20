@@ -15,7 +15,6 @@ import {
   ApiOkResponse,
   ApiProperty,
   ApiSecurity,
-  ApiServiceUnavailableResponse,
   ApiTags,
 } from '@nestjs/swagger';
 import { AuthGuard } from '../account/account.guard';
@@ -82,7 +81,6 @@ export class InstallationsController {
   @ApiBody({ type: InstallationRequest })
   @ApiOkResponse({ type: InstallationResponse })
   @ApiConflictResponse()
-  @ApiServiceUnavailableResponse()
   put(
     @Param('akey') akey: string,
     @Param('installationId', new ParseUUIDPipe()) installationId: string,

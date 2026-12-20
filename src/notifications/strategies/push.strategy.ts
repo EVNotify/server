@@ -1,10 +1,5 @@
 import { Injectable } from '@nestjs/common';
-import {
-  App,
-  applicationDefault,
-  getApps,
-  initializeApp,
-} from 'firebase-admin/app';
+import { App, getApps, initializeApp } from 'firebase-admin/app';
 import { TranslatorService } from '../../translator/translator.service';
 import { InstallationsService } from '../delivery/installations.service';
 import { Installation } from '../delivery/notification.models';
@@ -15,6 +10,8 @@ import {
   retryAfter,
   StrategyInterface,
 } from './strategy.interface';
+
+const EVNOTIFY_FIREBASE_PROJECT = 'evnotify-83da7';
 
 interface FcmResponse {
   name?: string;
@@ -34,17 +31,12 @@ export class PushStrategy implements StrategyInterface<Installation> {
 
   async send(context: DeliveryContext<Installation>): Promise<DeliveryResult> {
     const { intent, language, destination, expiresAt, signal } = context;
-    const projectId = process.env.FIREBASE_PROJECT_ID;
-    if (!projectId) {
-      return { status: 'permanent', category: 'configuration' };
-    }
-
     let accessToken: string;
     try {
       const name = 'evnotify-push';
       this.firebase ??=
         getApps().find((candidate) => candidate.name === name) ??
-        initializeApp({ projectId, credential: applicationDefault() }, name);
+        initializeApp(undefined, name);
       accessToken = (await this.firebase.options.credential.getAccessToken())
         .access_token;
     } catch (error) {
@@ -59,6 +51,8 @@ export class PushStrategy implements StrategyInterface<Installation> {
       return { status: 'permanent', category: 'configuration' };
     }
 
+    const projectId =
+      this.firebase.options.projectId ?? EVNOTIFY_FIREBASE_PROJECT;
     const now = Date.now();
     const ttl = Math.min(60 * 60 * 1000, +expiresAt - now);
     if (ttl <= 0) {

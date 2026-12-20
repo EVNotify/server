@@ -19,17 +19,6 @@ const preferences: Partial<Record<Event, NotificationPreference>> = {
   [Event.WEEKLY_SUMMARY]: 'weeklySummary',
 };
 
-export function eventEnabled(event: Event): boolean {
-  return (
-    event === Event.THRESHOLD_REACHED ||
-    (preferences[event] !== undefined &&
-      (process.env.NOTIFICATION_EVENT_HANDLERS ?? '')
-        .split(',')
-        .map((value) => value.trim())
-        .includes(event))
-  );
-}
-
 export function optedIn(
   settings: Settings | null,
   occurrence: Occurrence,
@@ -46,10 +35,6 @@ export function optedIn(
     return occurrence.eventType === Event.THRESHOLD_REACHED;
   }
   return new Date(activation) < (occurrence.eligibleAt ?? occurrence.eventAt);
-}
-
-export function pushEnabled() {
-  return process.env.PUSH_NOTIFICATIONS_ENABLED === 'true';
 }
 
 export function finiteSoc(value: unknown): value is number {

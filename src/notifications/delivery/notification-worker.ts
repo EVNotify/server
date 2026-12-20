@@ -23,11 +23,9 @@ import {
 import {
   DELIVERY_LIFETIME,
   duplicateKey,
-  eventEnabled,
   LEASE_TIME,
   optedIn,
   PROVIDER_TIMEOUT,
-  pushEnabled,
 } from './notification-policy';
 import { NotificationStore } from './notification-store';
 
@@ -100,7 +98,7 @@ export class NotificationWorker {
 
   @Cron(CronExpression.EVERY_30_SECONDS)
   async run(now = new Date()) {
-    if (this.running || process.env.NOTIFICATION_WORKER_ENABLED !== 'true') {
+    if (this.running) {
       return;
     }
     this.running = true;
@@ -200,11 +198,7 @@ export class NotificationWorker {
         this.store.owner(intent.akey),
         this.settings.notificationSettings(intent.akey),
       ]);
-      if (
-        owner?.equals(intent.accountId) &&
-        eventEnabled(intent.eventType) &&
-        optedIn(settings, intent)
-      ) {
+      if (owner?.equals(intent.accountId) && optedIn(settings, intent)) {
         const email = destination(settings, 'email', intent.eventAt);
         const telegram = destination(settings, 'telegram', intent.eventAt);
         if (email) {
@@ -213,19 +207,17 @@ export class NotificationWorker {
         if (telegram) {
           await this.addDelivery(intent, 'telegram', telegram.key, now);
         }
-        if (pushEnabled()) {
-          const installations = await this.installations.forOccurrence(
-            intent.accountId,
-            intent.eventAt,
+        const installations = await this.installations.forOccurrence(
+          intent.accountId,
+          intent.eventAt,
+        );
+        for (const device of installations) {
+          await this.addDelivery(
+            intent,
+            'push',
+            device.installationId + ':' + device.tokenVersion,
+            now,
           );
-          for (const device of installations) {
-            await this.addDelivery(
-              intent,
-              'push',
-              device.installationId + ':' + device.tokenVersion,
-              now,
-            );
-          }
         }
       }
       await this.intents.updateOne(
@@ -286,11 +278,7 @@ export class NotificationWorker {
 
   private async attempt(delivery: Delivery) {
     const intent = await this.intents.findById(delivery.intentId).lean();
-    if (
-      !intent ||
-      !eventEnabled(intent.eventType) ||
-      +delivery.expiresAt <= Date.now()
-    ) {
+    if (!intent || +delivery.expiresAt <= Date.now()) {
       await this.complete(delivery, 'skipped', 'unavailable');
       return;
     }
@@ -326,7 +314,7 @@ export class NotificationWorker {
           this.telegram.send({ ...context, signal, destination: chat }),
         );
       }
-    } else if (pushEnabled()) {
+    } else {
       const installation = await this.installations.forDelivery(
         intent.accountId,
         delivery.recipientKey,

@@ -7,7 +7,7 @@ import { TYPE } from '../../logs/entities/type.entity';
 import { Log } from '../../logs/schemas/log.schema';
 import { Settings } from '../../settings/schemas/settings.schema';
 import { NOTIFICATION_EVENT as Event } from '../entities/notification-event.entity';
-import { DELIVERY_LIFETIME, eventEnabled } from './notification-policy';
+import { DELIVERY_LIFETIME } from './notification-policy';
 import { NotificationStore } from './notification-store';
 import { weeklySummary } from './summaries';
 
@@ -38,7 +38,7 @@ export class WeeklyScheduler {
   @Cron(CronExpression.EVERY_MINUTE)
   async run(now = new Date()) {
     const window = weeklyWindow(now);
-    if (!window || this.running || !eventEnabled(Event.WEEKLY_SUMMARY)) {
+    if (!window || this.running) {
       return;
     }
 

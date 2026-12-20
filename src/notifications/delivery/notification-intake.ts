@@ -17,8 +17,8 @@ import {
 } from './notification.models';
 import {
   duplicateKey,
-  eventEnabled,
   finiteSoc,
+  optedIn,
   sampleSoc,
 } from './notification-policy';
 import { NotificationStore } from './notification-store';
@@ -211,15 +211,10 @@ export class NotificationIntake implements OnApplicationBootstrap {
         ...(!charging && { $unset: { offlineDueAt: 1 } }),
       };
       const pending: Occurrence[] = [];
-      if (
-        eventEnabled(Event.CHARGING_OFFLINE) &&
-        state.offlineDueAt &&
-        state.offlineDueAt <= sample.receivedAt
-      ) {
+      if (state.offlineDueAt && state.offlineDueAt <= sample.receivedAt) {
         pending.push(this.offlineOccurrence(state));
       }
       if (
-        eventEnabled(Event.CHARGE_ABORTED) &&
         state.charging &&
         sample.charging === false &&
         state.logId &&
@@ -279,9 +274,6 @@ export class NotificationIntake implements OnApplicationBootstrap {
 
   @Cron(CronExpression.EVERY_30_SECONDS)
   async checkOffline(now = new Date()) {
-    if (!eventEnabled(Event.CHARGING_OFFLINE)) {
-      return;
-    }
     try {
       for await (const state of this.states
         .find({ offlineDueAt: { $lte: now } })
@@ -310,23 +302,29 @@ export class NotificationIntake implements OnApplicationBootstrap {
   }
 
   async finished(log: Log) {
-    if (eventEnabled(Event.LOG_FINISHED) && log.endDate) {
-      const owner = log.notificationOwnerId;
+    if (log.endDate && log.notificationOwnerId) {
       const history = orderedSamples(log.history);
       const latest = history[history.length - 1];
-      if (owner && latest) {
-        const values = sessionSummary(log);
-        if (values) {
-          await this.store.accept(log.akey, owner, {
-            eventType: Event.LOG_FINISHED,
-            occurrenceKey: log._id.toString(),
-            eventAt: log.endDate,
-            eligibleAt: log.notificationLastLiveAt
-              ? undefined
-              : new Date(Math.min(+log.endDate, +new Date(latest.timestamp))),
-            logId: log._id.toString(),
-            values,
-          });
+      if (latest) {
+        const logId = log._id.toString();
+        const occurrence: Occurrence = {
+          eventType: Event.LOG_FINISHED,
+          occurrenceKey: logId,
+          eventAt: log.endDate,
+          eligibleAt: log.notificationLastLiveAt
+            ? undefined
+            : new Date(Math.min(+log.endDate, +new Date(latest.timestamp))),
+          logId,
+        };
+        const settings = await this.settings.notificationSettings(log.akey);
+        if (optedIn(settings, occurrence)) {
+          const values = sessionSummary(log);
+          if (values) {
+            await this.store.accept(log.akey, log.notificationOwnerId, {
+              ...occurrence,
+              values,
+            });
+          }
         }
       }
     }
