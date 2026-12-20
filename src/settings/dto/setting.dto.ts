@@ -1,9 +1,18 @@
+import { Type } from 'class-transformer';
+import { ApiPropertyOptional } from '@nestjs/swagger';
+import {
+  effectiveNotificationEvents,
+  NotificationEventsDto,
+} from '../notification-events';
 import {
   IsBoolean,
   IsEmail,
   IsEnum,
   IsNumber,
   IsOptional,
+  IsObject,
+  ValidateNested,
+  ValidateIf,
   IsPositive,
   IsString,
   Max,
@@ -18,6 +27,7 @@ import { Settings } from '../schemas/settings.schema';
 // TODO can this be done better?
 export const FIELDS = [
   'logSummary',
+  'notificationEvents',
   'socThreshold',
   'language',
   'car',
@@ -31,8 +41,13 @@ export const FIELDS = [
 ];
 
 export class SettingDto {
-  constructor(settings: Settings | null) {
+  constructor(settings?: Settings | null, includeEvents = false) {
     this.logSummary = settings?.logSummary;
+    if (includeEvents) {
+      this.notificationEvents = effectiveNotificationEvents(
+        settings?.notificationEvents,
+      );
+    }
     this.socThreshold = settings?.socThreshold;
     this.language = settings?.language;
     this.car = settings?.car;
@@ -48,6 +63,13 @@ export class SettingDto {
   @IsBoolean()
   @IsOptional()
   logSummary?: boolean;
+
+  @ApiPropertyOptional({ type: NotificationEventsDto })
+  @ValidateIf((_, value) => value !== undefined)
+  @IsObject()
+  @ValidateNested()
+  @Type(() => NotificationEventsDto)
+  notificationEvents?: NotificationEventsDto;
 
   @IsNumber()
   @Min(10)
@@ -92,4 +114,4 @@ export class SettingDto {
   @IsNumber()
   @IsOptional()
   telegram?: number;
-} 
+}

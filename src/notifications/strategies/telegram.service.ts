@@ -1,5 +1,6 @@
 import * as TelegramBot from 'node-telegram-bot-api';
-import { Injectable } from '@nestjs/common';
+import { Injectable, Logger, OnModuleDestroy } from '@nestjs/common';
+import { SettingsService } from '../../settings/settings.service';
 import { InjectModel } from '@nestjs/mongoose';
 import { Model } from 'mongoose';
 import { Settings } from '../../settings/schemas/settings.schema';
@@ -10,53 +11,55 @@ import { LANGUAGES } from '../../settings/entities/language.entity';
 import { TelegramUserDto } from '../dto/telegram-user.dto';
 
 @Injectable()
-export class TelegramService {
-  public readonly bot: TelegramBot;
+export class TelegramService implements OnModuleDestroy {
+  public readonly bot?: TelegramBot;
+  private readonly logger = new Logger(TelegramService.name);
 
   constructor(
     private readonly logsService: LogsService,
     private readonly translator: TranslatorService,
+    private readonly settings: SettingsService,
     @InjectModel(Settings.name) private settingsModel: Model<Settings>,
     @InjectModel(Account.name) private accountModel: Model<Account>,
   ) {
-    this.bot = new TelegramBot(process.env.TELEGRAM_BOT_TOKEN, { polling: true });
-
-    this.bot.onText(/\/start\W*(\w+)?/i, (msg, match) =>
-      this.sendStartMessage(msg.chat.id, match[1]),
-    );
-
-    this.bot.onText(/\/help\W*(\w+)?/i, async (msg, match) => {
-      this.sendHelpMessage(msg.chat.id, match[1]);
-    });
-
-    this.bot.onText(/\/subscribe\W*(\w+)?/i, (msg, match) =>
-      this.sendSubscriptionMessage(msg.chat.id, match[1]),
-    );
-
-    this.bot.onText(/\/unsubscribe\W*(\w+)?/i, (msg, match) =>
-      this.sendUnsubscriptionMessage(msg.chat.id, match[1]),
-    );
-    this.bot.onText(/\/soc\W*(\w+)?/i, (msg, match) =>
-      this.sendSoCMessage(msg.chat.id, match[1]),
-    );
-
-    this.bot.onText(/\/location\W*(\w+)?/i, (msg, match) =>
-      this.sendLocationMessage(msg.chat.id, match[1]),
-    );
-
-    this.bot.onText(/\/extended\W*(\w+)?/i, (msg, match) =>
-      this.sendExtendedMessage(msg.chat.id, match[1]),
-    );
-
-    this.bot.onText(/\/all\W*(\w+)?/i, (msg, match) =>
-      this.sendCombinedMessage(msg.chat.id, match[1]),
-    );
-
-    if (this.bot.isPolling()) {
+    if (!process.env.TELEGRAM_BOT_TOKEN) {
       return;
     }
+    this.bot = new TelegramBot(process.env.TELEGRAM_BOT_TOKEN, {
+      polling: process.env.TELEGRAM_POLLING_ENABLED !== 'false',
+      // The bot supplies the URL for each request.
+      request: { timeout: 30_000 } as TelegramBot.ConstructorOptions['request'],
+    });
+    this.bot.on('polling_error', () =>
+      this.logger.warn('Telegram polling failed'),
+    );
 
-    this.bot.startPolling();
+    const commands = {
+      start: this.sendStartMessage,
+      help: this.sendHelpMessage,
+      subscribe: this.sendSubscriptionMessage,
+      unsubscribe: this.sendUnsubscriptionMessage,
+      soc: this.sendSoCMessage,
+      location: this.sendLocationMessage,
+      extended: this.sendExtendedMessage,
+      all: this.sendCombinedMessage,
+    };
+    for (const [command, handler] of Object.entries(commands)) {
+      this.bot.onText(
+        new RegExp('/' + command + '\\W*(\\w+)?', 'i'),
+        (msg, match) => {
+          void handler
+            .call(this, msg.chat.id, match?.[1])
+            .catch(() => this.logger.warn('Telegram command failed'));
+        },
+      );
+    }
+  }
+
+  async onModuleDestroy() {
+    if (this.bot?.isPolling()) {
+      await this.bot.stopPolling({ cancel: true });
+    }
   }
 
   private async retrieveUser(
@@ -84,20 +87,20 @@ export class TelegramService {
     );
   }
 
-  private sendStartMessage(telegramId: number, language: string = null): void {
-    const locale = LANGUAGES[language] ||LANGUAGES.en;
+  private async sendStartMessage(
+    telegramId: number,
+    language: string = null,
+  ): Promise<void> {
+    const locale = LANGUAGES[language] || LANGUAGES.en;
 
-    this.bot.sendMessage(
+    await this.bot.sendMessage(
       telegramId,
-      this.translator.translate(
-        'telegram.message.start',
-        locale,
-      ),
+      this.translator.translate('telegram.message.start', locale),
     );
   }
 
-  private sendErrorMessage(telegramId: number): void {
-    this.bot.sendMessage(
+  private async sendErrorMessage(telegramId: number): Promise<void> {
+    await this.bot.sendMessage(
       telegramId,
       this.translator.translate('telegram.message.error', LANGUAGES.en),
     );
@@ -109,7 +112,7 @@ export class TelegramService {
     });
 
     if (!user) {
-      this.sendErrorMessage(telegramId);
+      await this.sendErrorMessage(telegramId);
       return;
     }
 
@@ -119,7 +122,7 @@ export class TelegramService {
     });
 
     if (existingLink) {
-      this.bot.sendMessage(
+      await this.bot.sendMessage(
         telegramId,
         this.translator.translate(
           'telegram.message.already_subscribed',
@@ -129,19 +132,9 @@ export class TelegramService {
       return;
     }
 
-    await this.settingsModel.updateOne(
-      {
-        akey: user.akey,
-      },
-      {
-        $set: {
-          telegram: telegramId,
-        },
-      },
-      { upsert: true },
-    );
+    await this.settings.update(user.akey, { telegram: telegramId });
 
-    this.bot.sendMessage(
+    await this.bot.sendMessage(
       telegramId,
       this.translator.translate('telegram.message.subscribed'),
     );
@@ -166,16 +159,21 @@ export class TelegramService {
       },
     );
 
-    await this.bot.onReplyToMessage(telegramId, message.message_id, (reply) => {
-      this.linkViaToken(telegramId, reply.text);
+    this.bot.onReplyToMessage(telegramId, message.message_id, (reply) => {
+      void this.linkViaToken(telegramId, reply.text).catch(() =>
+        this.logger.warn('Telegram subscription failed'),
+      );
     });
   }
 
-  private async sendUnsubscriptionMessage(telegramId: number, akey: string = null): Promise<void> {
+  private async sendUnsubscriptionMessage(
+    telegramId: number,
+    akey: string = null,
+  ): Promise<void> {
     const user = await this.retrieveUser(telegramId, akey);
 
     if (!user) {
-      this.sendErrorMessage(telegramId);
+      await this.sendErrorMessage(telegramId);
       return;
     }
 
@@ -188,16 +186,14 @@ export class TelegramService {
           telegram: telegramId,
         };
 
-    await this.settingsModel.updateMany(
-      query,
-      {
-        $set: {
-          telegram: null,
-        },
-      },
+    const links = await this.settingsModel.find(query).select('akey').lean();
+    await Promise.all(
+      links.map((link) =>
+        this.settings.update(link.akey, { telegram: null }, telegramId),
+      ),
     );
 
-    this.bot.sendMessage(
+    await this.bot.sendMessage(
       telegramId,
       this.translator.translate('telegram.message.unsubscribed', user.language),
     );
@@ -210,13 +206,13 @@ export class TelegramService {
     const user = await this.retrieveUser(telegramId, akey);
 
     if (!user) {
-      this.sendErrorMessage(telegramId);
+      await this.sendErrorMessage(telegramId);
       return;
     }
 
     const lastSync = await this.logsService.lastSync(user.akey);
 
-    this.bot.sendMessage(
+    await this.bot.sendMessage(
       telegramId,
       this.translator.translate('telegram.message.soc_info', user.language, {
         soc: lastSync.socDisplay || lastSync.socBMS,
@@ -230,9 +226,9 @@ export class TelegramService {
     language: string = null,
   ): Promise<void> {
     const user = await this.retrieveUser(telegramId);
-    const locale = LANGUAGES[language] ||LANGUAGES.en;
+    const locale = LANGUAGES[language] || LANGUAGES.en;
 
-    this.bot.sendMessage(
+    await this.bot.sendMessage(
       telegramId,
       this.translator.translate(
         'telegram.message.help',
@@ -241,23 +237,30 @@ export class TelegramService {
     );
   }
 
-  private async sendLocationMessage(telegramId: number, akey: string = null): Promise<void> {
+  private async sendLocationMessage(
+    telegramId: number,
+    akey: string = null,
+  ): Promise<void> {
     const user = await this.retrieveUser(telegramId, akey);
 
     if (!user) {
-      this.sendErrorMessage(telegramId);
+      await this.sendErrorMessage(telegramId);
       return;
     }
 
     const lastSync = await this.logsService.lastSync(user.akey);
 
     if (!lastSync.latitude || !lastSync.longitude) {
-      this.sendErrorMessage(telegramId);
+      await this.sendErrorMessage(telegramId);
       return;
     }
 
-    this.bot.sendLocation(telegramId, lastSync.latitude, lastSync.longitude);
-    this.bot.sendMessage(
+    await this.bot.sendLocation(
+      telegramId,
+      lastSync.latitude,
+      lastSync.longitude,
+    );
+    await this.bot.sendMessage(
       telegramId,
       this.translator.translate(
         'telegram.message.location_info',
@@ -269,17 +272,20 @@ export class TelegramService {
     );
   }
 
-  private async sendExtendedMessage(telegramId: number, akey: string = null): Promise<void> {
+  private async sendExtendedMessage(
+    telegramId: number,
+    akey: string = null,
+  ): Promise<void> {
     const user = await this.retrieveUser(telegramId, akey);
 
     if (!user) {
-      this.sendErrorMessage(telegramId);
+      await this.sendErrorMessage(telegramId);
       return;
     }
 
     const lastSync = await this.logsService.lastSync(user.akey);
 
-    this.bot.sendMessage(
+    await this.bot.sendMessage(
       telegramId,
       this.translator.translate(
         'telegram.message.extended_info',
@@ -304,9 +310,14 @@ export class TelegramService {
     );
   }
 
-  private sendCombinedMessage(telegramId: number, akey: string = null): void {
-    this.sendSoCMessage(telegramId, akey);
-    this.sendExtendedMessage(telegramId, akey);
-    this.sendLocationMessage(telegramId, akey);
+  private async sendCombinedMessage(
+    telegramId: number,
+    akey: string = null,
+  ): Promise<void> {
+    await Promise.all([
+      this.sendSoCMessage(telegramId, akey),
+      this.sendExtendedMessage(telegramId, akey),
+      this.sendLocationMessage(telegramId, akey),
+    ]);
   }
 }

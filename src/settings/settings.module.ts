@@ -8,6 +8,7 @@ import { Settings, SettingsSchema } from './schemas/settings.schema';
 @Module({
   controllers: [SettingsController],
   providers: [SettingsService],
+  exports: [SettingsService],
   imports: [
     AccountModule,
     MongooseModule.forFeature([

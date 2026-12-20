@@ -1,3 +1,4 @@
+import { NotificationIntakeModule } from '../notifications/delivery/notification-intake.module';
 import { Module } from '@nestjs/common';
 import { LogsService } from './logs.service';
 import { LogsController } from './logs.controller';
@@ -10,13 +11,17 @@ import { LastSync, LastSyncSchema } from './schemas/last-sync.schema';
 import { CronHandler } from './handler/cron';
 import { PremiumModule } from '../premium/premium.module';
 import { Station, StationSchema } from '../stations/schemas/station.schema';
-import { MissingStation, MissingStationSchema } from '../stations/schemas/missing-station.schema';
+import {
+  MissingStation,
+  MissingStationSchema,
+} from '../stations/schemas/missing-station.schema';
 import { StationAssociationHandler } from './handler/station-association.handler';
 
 @Module({
   controllers: [LogsController],
   imports: [
     AccountModule,
+    NotificationIntakeModule,
     MongooseModule.forFeature([
       { name: Log.name, schema: LogSchema },
       { name: LastSync.name, schema: LastSyncSchema },
@@ -25,7 +30,13 @@ import { StationAssociationHandler } from './handler/station-association.handler
     ]),
     PremiumModule,
   ],
-  providers: [LogsService, MetadataHandler, LastSyncHandler, CronHandler, StationAssociationHandler],
+  providers: [
+    LogsService,
+    MetadataHandler,
+    LastSyncHandler,
+    CronHandler,
+    StationAssociationHandler,
+  ],
   exports: [LogsService],
 })
 export class LogsModule {}
