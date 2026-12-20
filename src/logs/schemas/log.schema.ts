@@ -1,3 +1,4 @@
+import type { NotificationSample } from '../../notifications/delivery/notification-intake';
 import { Prop, Schema, SchemaFactory } from '@nestjs/mongoose';
 import { Document, Types } from 'mongoose';
 import { AKEY_LENGTH } from '../../account/dto/account.dto';
@@ -16,6 +17,29 @@ export class Log {
   _id: Types.ObjectId;
 
   updatedAt: Date;
+
+  __v?: number;
+
+  @Prop({ select: false })
+  notificationActive?: boolean;
+
+  @Prop({ type: [Object], select: false, default: undefined })
+  notificationSamples?: NotificationSample[];
+
+  @Prop({ select: false })
+  notificationFinishedPending?: boolean;
+
+  @Prop()
+  notificationFinishReason?: 'transition' | 'timeout';
+
+  @Prop()
+  notificationActivityAt?: Date;
+
+  @Prop({ type: Types.ObjectId })
+  notificationOwnerId?: Types.ObjectId;
+
+  @Prop()
+  notificationLastLiveAt?: Date;
 
   @Prop({
     required: true,
@@ -130,3 +154,20 @@ export class Log {
 }
 
 export const LogSchema = SchemaFactory.createForClass(Log);
+
+LogSchema.index(
+  { akey: 1 },
+  {
+    unique: true,
+    partialFilterExpression: { notificationActive: true },
+  },
+);
+LogSchema.index({ notificationActivityAt: 1 });
+LogSchema.index(
+  { akey: 1, 'notificationSamples.0': 1 },
+  {
+    partialFilterExpression: { 'notificationSamples.0': { $exists: true } },
+  },
+);
+LogSchema.index({ notificationFinishedPending: 1 }, { sparse: true });
+LogSchema.index({ akey: 1, status: 1, endDate: 1 });

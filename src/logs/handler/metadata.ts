@@ -1,74 +1,33 @@
 import { Injectable } from '@nestjs/common';
-import { EventEmitter2 } from '@nestjs/event-emitter';
-import { InjectModel } from '@nestjs/mongoose';
-import { Model } from 'mongoose';
-import { LogDto } from '../dto/log.dto';
-import {
-  LOG_DATA_SYNCED_EVENT,
-  LOG_FINISHED_EVENT,
-} from '../entities/log.entity';
-import { STATUS } from '../entities/status.entity';
+import { distance, point } from '@turf/turf';
+import { sampleSoc } from '../../notifications/delivery/notification-policy';
 import { Log } from '../schemas/log.schema';
 import { Sync } from '../schemas/sync.schema';
-import { TYPE } from '../entities/type.entity';
-import { buffer, distance, lineString, point, pointToLineDistance } from "@turf/turf";
 
 @Injectable()
 export class MetadataHandler {
-  constructor(
-    @InjectModel(Log.name) private logModel: Model<Log>,
-    emitter: EventEmitter2,
-  ) {
-    emitter.on(LOG_DATA_SYNCED_EVENT, (payload: { log: Log; sync: Sync }) =>
-      this.handleSyncEvent(payload),
-    );
-    emitter.on(LOG_FINISHED_EVENT, (log: Log) => this.handleFinishedEvent(log));
-  }
-
-  private setOneTimeMetadata(log: Log, sync: Sync) {
-    if (log.status != STATUS.RUNNING) {
-      return;
+  syncMetadata(log: Log, sync: Sync): Partial<Log> {
+    const soc = sampleSoc(sync);
+    log.startSOC ??= soc;
+    if (soc !== undefined) {
+      log.currentSOC = soc;
     }
-
-    if (
-      log.startSOC == null &&
-      (sync.socDisplay != null || sync.socBMS != null)
-    ) {
-      // FIXME determine later switch to display, if bms was first?
-      log.startSOC = sync.socDisplay || sync.socBMS;
-    }
-
-    const mapping = {
-      type: 'charging',
-      startODO: 'odo',
-      startCEC: 'cec',
-      startCED: 'ced',
+    log.startODO ??= sync.odo;
+    log.startCEC ??= sync.cec;
+    log.startCED ??= sync.ced;
+    this.setSummarizedMetadata(log, sync);
+    return {
+      startSOC: log.startSOC,
+      currentSOC: log.currentSOC,
+      startODO: log.startODO,
+      startCEC: log.startCEC,
+      startCED: log.startCED,
+      averageKW: log.averageKW,
+      averageSpeed: log.averageSpeed,
+      distance: log.distance,
+      rechargedKWh: log.rechargedKWh,
+      dischargedKWh: log.dischargedKWh,
     };
-
-    for (const logField in mapping) {
-      if (Object.prototype.hasOwnProperty.call(mapping, logField)) {
-        const syncField = mapping[logField];
-        const syncValue = sync[syncField];
-
-        if (syncField === 'charging' && log[logField] === TYPE.UNKNOWN && syncValue != null) {
-          log[logField] = syncValue ? TYPE.CHARGE : TYPE.DRIVE;
-        } else if (log[logField] == null && syncValue != null) {
-          log[logField] = syncValue;
-        }
-
-        if ((syncField === 'charging' ? log[logField] == TYPE.UNKNOWN : log[logField] == null) && syncValue != null) {
-          log[logField] = syncValue;
-        }
-      }
-    }
-  }
-
-  private setCurrentMetadata(log: Log, sync: Sync) {
-    if (!sync.socDisplay && !sync.socBMS) {
-      return;
-    }
-
-    log.currentSOC = sync.socDisplay || sync.socBMS;
   }
 
   private setSummarizedMetadata(log: Log, sync: Sync) {
@@ -130,82 +89,40 @@ export class MetadataHandler {
     }
 
     distances.forEach((coord, index) => {
-      if (index === 0) { 
-        return; 
+      if (index === 0) {
+        return;
       }
-      
+
       const currentCoord = point([coord.longitude, coord.latitude]);
-      const previousCoord = point([distances[index - 1].longitude, distances[index - 1].latitude]);
-    
+      const previousCoord = point([
+        distances[index - 1].longitude,
+        distances[index - 1].latitude,
+      ]);
+
       totalDistance += distance(previousCoord, currentCoord);
     });
 
     log.distance = parseFloat(totalDistance.toFixed(2));
 
-    if (sync.cec != null && log.startCEC) {
+    if (sync.cec != null && log.startCEC != null) {
       const amount = parseFloat((sync.cec - log.startCEC).toFixed(1));
       log.rechargedKWh = amount > 0 ? amount : 0;
     }
 
-    if (sync.ced != null && log.startCED) {
+    if (sync.ced != null && log.startCED != null) {
       const amount = parseFloat((sync.ced - log.startCED).toFixed(1));
       log.dischargedKWh = amount > 0 ? amount : 0;
     }
   }
 
-  private async setEndMetadata(log: Log) {
-    log.endDate = new Date();
-
-    let endSOC;
-    let endODO;
-    let endCEC;
-    let endCED;
-
-    log.history.forEach((sync) => {
-      if (sync.socDisplay != null || sync.socBMS != null) {
-        endSOC = sync.socDisplay || sync.socBMS;
-      }
-
-      if (sync.odo != null) {
-        endODO = sync.odo;
-      }
-
-      if (sync.cec != null) {
-        endCEC = sync.cec;
-      }
-
-      if (sync.ced != null) {
-        endCED = sync.ced;
-      }
-    });
-
-    log.endSOC = endSOC;
-    log.endODO = endODO;
-    log.endCEC = endCEC;
-    log.endCED = endCED;
-  }
-
-  private async saveMetadata(log: Log) {
-    const dto = new LogDto(log);
-
-    await this.logModel.updateOne(
-      {
-        akey: log.akey,
-        _id: log._id,
-      },
-      dto,
-    );
-  }
-
-  async handleSyncEvent(payload: { log: Log; sync: Sync }) {
-    this.setOneTimeMetadata(payload.log, payload.sync);
-    this.setCurrentMetadata(payload.log, payload.sync);
-    this.setSummarizedMetadata(payload.log, payload.sync);
-    this.saveMetadata(payload.log);
-  }
-
-  async handleFinishedEvent(log: Log) {
-    this.setEndMetadata(log);
-    this.saveMetadata(log);
+  endMetadata(log: Log, endDate: Date): Partial<Log> {
+    const metadata: Partial<Log> = { endDate };
+    for (const sync of log.history ?? []) {
+      metadata.endSOC = sampleSoc(sync) ?? metadata.endSOC;
+      metadata.endODO = sync.odo ?? metadata.endODO;
+      metadata.endCEC = sync.cec ?? metadata.endCEC;
+      metadata.endCED = sync.ced ?? metadata.endCED;
+    }
+    return metadata;
   }
 }

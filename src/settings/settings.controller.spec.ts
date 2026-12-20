@@ -84,7 +84,10 @@ describe('SettingsController', () => {
     settings.capacity = 12;
     settings.car = CARS.KONA_EV;
 
-    const response = await controller.update(testAccount.akey, settings);
+    const response = await controller.update(testAccount.akey, {
+      capacity: settings.capacity,
+      car: settings.car,
+    });
 
     expect(response).toBeInstanceOf(SettingDto);
     expect(response).toHaveProperty('capacity', 12);
@@ -101,7 +104,9 @@ describe('SettingsController', () => {
   it('should be able to update existing setting', async () => {
     settings.socThreshold = 80;
 
-    const response = await controller.update(testAccount.akey, settings);
+    const response = await controller.update(testAccount.akey, {
+      socThreshold: settings.socThreshold,
+    });
 
     expect(response).toBeInstanceOf(SettingDto);
     expect(response).toHaveProperty('socThreshold', 80);
@@ -118,11 +123,17 @@ describe('SettingsController', () => {
   it('should be able to set and retrieve telegram setting', async () => {
     settings.telegram = 1337;
 
-    const updateResponse = await controller.update(testAccount.akey, settings);
+    const updateResponse = await controller.update(testAccount.akey, {
+      telegram: settings.telegram,
+    });
 
     expect(updateResponse).toBeInstanceOf(SettingDto);
     expect(updateResponse).toHaveProperty('telegram', 1337);
 
-    const response = await controller.findOneSetting(testAccount.akey, 'telegram');
+    const response = await controller.findOneSetting(
+      testAccount.akey,
+      'telegram',
+    );
     expect(response).toHaveProperty('telegram', 1337);
-  });});
+  });
+});

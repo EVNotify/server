@@ -41,13 +41,13 @@
     "bcrypt": "^6.0.0",
     "class-transformer": "^0.5.1",
     "class-validator": "^0.14.2",
+    "firebase-admin": "^13.10.0",
     "googleapis": "^159.0.0",
     "handlebars": "^4.7.8",
     "mongoose": "^8.16.5",
     "node-telegram-bot-api": "^0.67.0",
     "npm-check-updates": "^18.0.1",
     "reflect-metadata": "^0.2.2",
-    "resend": "^4.5.1",
     "rimraf": "^6.0.1",
     "rxjs": "^7.8.2",
     "socket.io": "^4.8.1"
@@ -98,5 +98,11 @@
     ],
     "coverageDirectory": "../coverage",
     "testEnvironment": "node"
+  },
+  "overrides": {
+    "firebase-admin": {
+      "@firebase/database-compat": "2.0.5",
+      "@firebase/database-types": "1.0.10"
+    }
   }
 }

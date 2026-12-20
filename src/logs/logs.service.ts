@@ -1,4 +1,8 @@
 import { Injectable } from '@nestjs/common';
+import { randomUUID } from 'crypto';
+import { NotificationIntake } from '../notifications/delivery/notification-intake';
+import { duplicateKey } from '../notifications/delivery/notification-policy';
+import { MetadataHandler } from './handler/metadata';
 import { EventEmitter2 } from '@nestjs/event-emitter';
 import { InjectModel } from '@nestjs/mongoose';
 import { Model, Types } from 'mongoose';
@@ -30,6 +34,8 @@ export class LogsService {
     @InjectModel(LastSync.name) private lastSyncModel: Model<LastSync>,
     private readonly premiumService: PremiumService,
     private readonly eventEmitter: EventEmitter2,
+    private readonly metadata: MetadataHandler,
+    private readonly notifications: NotificationIntake,
   ) {}
 
   private removeUnsetSyncFields(sync: Sync): Sync {
@@ -42,37 +48,95 @@ export class LogsService {
     return sync;
   }
 
-  private async currentLog(akey: string, syncDto: SyncDto): Promise<Log> {
-    const log = await this.logModel.findOne(
-      {
-        akey,
-        status: STATUS.RUNNING,
-        updatedAt: {
-          $gt: new Date(
-            new Date().getTime() - LOG_OUTDATED_SECONDS_TIMEOUT * 1000,
-          ),
-        },
-      },
-      null,
-      { sort: { startDate: 'desc' } },
-    );
+  private logIndexes?: Promise<void>;
 
-    if (!log) {
-      return await this.logModel.create({ akey });
-    } else {
-      if (syncDto.charging != null && log.type == TYPE.UNKNOWN) {
-        log.type = syncDto.charging ? TYPE.CHARGE : TYPE.DRIVE;
-        await log.save();
-      } else if (syncDto.charging && log.type != TYPE.CHARGE || syncDto.charging == false && log.type != TYPE.DRIVE) {
-        log.status = STATUS.FINISHED;
-        await log.save();
-        this.eventEmitter.emit(LOG_FINISHED_EVENT, log);
+  private versionFilter(log: Log) {
+    return {
+      _id: log._id,
+      status: STATUS.RUNNING,
+      __v: log.__v ?? { $exists: false },
+    };
+  }
 
-        return await this.logModel.create({ akey });
+  private async currentLog(akey: string, now: Date): Promise<Log | null> {
+    this.logIndexes ??= this.logModel
+      .createIndexes()
+      .then(() => undefined)
+      .catch((error) => {
+        this.logIndexes = undefined;
+        throw error;
+      });
+    await this.logIndexes;
+
+    const cutoff = new Date(+now - LOG_OUTDATED_SECONDS_TIMEOUT * 1000);
+    const active = await this.logModel
+      .findOne({ akey, notificationActive: true })
+      .lean();
+    if (active) {
+      if (active.updatedAt > cutoff && active.status === STATUS.RUNNING) {
+        return active;
       }
+      await this.finishSession(active, 'timeout', now);
+      return null;
     }
 
-    return log;
+    const legacy = await this.logModel
+      .findOne(
+        { akey, status: STATUS.RUNNING, updatedAt: { $gt: cutoff } },
+        null,
+        { sort: { startDate: 'desc' } },
+      )
+      .lean();
+    try {
+      if (legacy) {
+        return await this.logModel
+          .findOneAndUpdate(
+            this.versionFilter(legacy),
+            { $set: { notificationActive: true } },
+            { new: true, timestamps: false },
+          )
+          .lean();
+      }
+      return (
+        await this.logModel.create({ akey, notificationActive: true })
+      ).toObject();
+    } catch (error) {
+      if (duplicateKey(error)) {
+        return null;
+      }
+      throw error;
+    }
+  }
+
+  async finishSession(
+    log: Log,
+    reason: 'transition' | 'timeout',
+    now = new Date(),
+  ) {
+    const finished = await this.logModel
+      .findOneAndUpdate(
+        this.versionFilter(log),
+        {
+          $set: {
+            ...this.metadata.endMetadata(log, now),
+            status: STATUS.FINISHED,
+            notificationFinishReason: reason,
+            notificationFinishedPending: true,
+            notificationActivityAt: now,
+          },
+          $unset: { notificationActive: 1 },
+          $inc: { __v: 1 },
+        },
+        { new: true },
+      )
+      .lean();
+    if (finished) {
+      try {
+        await this.notifications.finished(finished);
+      } finally {
+        this.eventEmitter.emit(LOG_FINISHED_EVENT, finished);
+      }
+    }
   }
 
   async lastSync(akey: string): Promise<LastSyncDto> {
@@ -145,7 +209,7 @@ export class LogsService {
     const logs = this.logModel
       .find({ akey })
       .select('-history')
-      .sort({startDate: 'desc'});
+      .sort({ startDate: 'desc' });
 
     if (type != null) {
       logs.where({ type });
@@ -162,7 +226,7 @@ export class LogsService {
         logsToReturn.push(log);
       }
     });
-    
+
     return Promise.resolve(logsToReturn.map((log) => new LogDto(log)));
   }
 
@@ -186,7 +250,11 @@ export class LogsService {
     return Promise.resolve(new LogDto(log));
   }
 
-  async findOneWithHistory(akey: string, id: string, type: HISTORY_TYPE = HISTORY_TYPE.ALL): Promise<Sync[]> {
+  async findOneWithHistory(
+    akey: string,
+    id: string,
+    type: HISTORY_TYPE = HISTORY_TYPE.ALL,
+  ): Promise<Sync[]> {
     let history = [];
 
     const logStatus = await this.logModel
@@ -220,7 +288,7 @@ export class LogsService {
       case HISTORY_TYPE.LOCATION_DATA:
         const logWithLocationHistory = await this.logModel.aggregate([
           {
-            $match: { akey, _id: new Types.ObjectId(id) }
+            $match: { akey, _id: new Types.ObjectId(id) },
           },
           {
             $project: {
@@ -231,14 +299,24 @@ export class LogsService {
                   as: 'entry',
                   cond: {
                     $and: [
-                      { $in: [{ $type: '$$entry.latitude' }, ['double', 'int', 'long']] },
-                      { $in: [{ $type: '$$entry.longitude' }, ['double', 'int', 'long']] },
+                      {
+                        $in: [
+                          { $type: '$$entry.latitude' },
+                          ['double', 'int', 'long'],
+                        ],
+                      },
+                      {
+                        $in: [
+                          { $type: '$$entry.longitude' },
+                          ['double', 'int', 'long'],
+                        ],
+                      },
                     ],
                   },
                 },
               },
-            }
-          }
+            },
+          },
         ]);
 
         history = logWithLocationHistory.map((entry) => entry.history)[0];
@@ -246,7 +324,7 @@ export class LogsService {
       case HISTORY_TYPE.BATTERY_DATA:
         const logWithBatteryHistory = await this.logModel.aggregate([
           {
-            $match: { akey, _id: new Types.ObjectId(id) }
+            $match: { akey, _id: new Types.ObjectId(id) },
           },
           {
             $project: {
@@ -257,15 +335,30 @@ export class LogsService {
                   as: 'entry',
                   cond: {
                     $or: [
-                      { $in: [{ $type: '$$entry.socDisplay' }, ['double', 'int', 'long']] },
-                      { $in: [{ $type: '$$entry.socBMS' }, ['double', 'int', 'long']] },
-                      { $in: [{ $type: '$$entry.dcBatteryPower' }, ['double', 'int', 'long']] },
+                      {
+                        $in: [
+                          { $type: '$$entry.socDisplay' },
+                          ['double', 'int', 'long'],
+                        ],
+                      },
+                      {
+                        $in: [
+                          { $type: '$$entry.socBMS' },
+                          ['double', 'int', 'long'],
+                        ],
+                      },
+                      {
+                        $in: [
+                          { $type: '$$entry.dcBatteryPower' },
+                          ['double', 'int', 'long'],
+                        ],
+                      },
                     ],
                   },
                 },
               },
-            }
-          }
+            },
+          },
         ]);
 
         history = logWithBatteryHistory.map((entry) => entry.history)[0];
@@ -287,7 +380,7 @@ export class LogsService {
         akey,
         _id: id,
       },
-      updateLogDto,
+      { $set: updateLogDto, $inc: { __v: 1 } },
       {
         new: true,
       },
@@ -305,25 +398,64 @@ export class LogsService {
       throw new LogMissingSyncDataException();
     }
 
-    sync.timestamp = syncDto.timestamp || new Date().toISOString();
-
-    const log = await this.currentLog(akey, syncDto);
-
-    await this.logModel.updateOne(
-      {
-        akey,
-        _id: log._id,
-      },
-      {
-        $push: {
-          history: sync,
-        },
-      },
+    const receivedAt = new Date();
+    sync.timestamp = syncDto.timestamp || receivedAt.toISOString();
+    const sample = await this.notifications.capture(
+      akey,
+      randomUUID(),
+      sync,
+      receivedAt,
     );
+    const age = +receivedAt - +sample.sourceAt;
+    const fresh = age >= -30_000 && age <= LOG_OUTDATED_SECONDS_TIMEOUT * 1000;
 
-    this.eventEmitter.emit(LOG_DATA_SYNCED_EVENT, { log, sync });
+    while (true) {
+      const now = new Date();
+      const log = await this.currentLog(akey, now);
+      if (!log) {
+        continue;
+      }
 
-    return Promise.resolve();
+      const historical =
+        log.notificationLastLiveAt &&
+        (!fresh || sample.sourceAt <= log.notificationLastLiveAt);
+      const reportedType =
+        historical || sync.charging == null
+          ? log.type
+          : sync.charging
+            ? TYPE.CHARGE
+            : TYPE.DRIVE;
+      if (log.type !== TYPE.UNKNOWN && log.type !== reportedType) {
+        await this.finishSession(log, 'transition', now);
+        continue;
+      }
+
+      const updated = await this.logModel
+        .findOneAndUpdate(
+          this.versionFilter(log),
+          {
+            $set: {
+              ...this.metadata.syncMetadata(log, sync),
+              type: reportedType,
+              notificationActivityAt: now,
+              notificationOwnerId: sample.accountId,
+            },
+            ...(fresh && { $max: { notificationLastLiveAt: sample.sourceAt } }),
+            $push: { history: sync, notificationSamples: sample },
+            $inc: { __v: 1 },
+          },
+          { new: true },
+        )
+        .lean();
+      if (updated) {
+        try {
+          await this.notifications.processAccount(akey);
+        } finally {
+          this.eventEmitter.emit(LOG_DATA_SYNCED_EVENT, { log: updated, sync });
+        }
+        return;
+      }
+    }
   }
 
   async remove(akey: string, id: string): Promise<void> {
