@@ -296,23 +296,31 @@ export class LogsService {
     return Promise.resolve(new LogDto(log));
   }
 
-  async syncData(akey: string, syncDto: SyncDto): Promise<void> {
-    let sync = new Sync(syncDto);
-
-    sync = this.removeUnsetSyncFields(sync);
+  async syncData(akey: string, syncDto: SyncDto, isRetry = false): Promise<void> {
+    const sync = this.removeUnsetSyncFields(new Sync(syncDto));
 
     if (!Object.keys(sync).length) {
       throw new LogMissingSyncDataException();
     }
 
     sync.timestamp = syncDto.timestamp || new Date().toISOString();
+    const timedChargingSample = !!syncDto.timestamp && sync.charging != null;
+
+    // The original upload may already belong to a finished log.
+    if (
+      isRetry && timedChargingSample &&
+      (await this.logModel.exists({ akey, history: sync }))
+    ) {
+      return;
+    }
 
     const log = await this.currentLog(akey, syncDto);
 
-    await this.logModel.updateOne(
+    const result = await this.logModel.updateOne(
       {
         akey,
         _id: log._id,
+        ...(timedChargingSample && { history: { $ne: sync } }),
       },
       {
         $push: {
@@ -321,9 +329,9 @@ export class LogsService {
       },
     );
 
-    this.eventEmitter.emit(LOG_DATA_SYNCED_EVENT, { log, sync });
-
-    return Promise.resolve();
+    if (result.matchedCount) {
+      this.eventEmitter.emit(LOG_DATA_SYNCED_EVENT, { log, sync });
+    }
   }
 
   async remove(akey: string, id: string): Promise<void> {

@@ -12,6 +12,7 @@ import {
   InternalServerErrorException,
   BadRequestException,
   Query,
+  Headers,
 } from '@nestjs/common';
 import { LogsService } from './logs.service';
 import { UpdateLogDto } from './dto/update-log.dto';
@@ -101,9 +102,13 @@ export class LogsController {
 
   @Post(':akey')
   @HttpCode(204)
-  async syncData(@Param('akey') akey: string, @Body() syncDto: SyncDto) {
+  async syncData(
+    @Param('akey') akey: string,
+    @Body() syncDto: SyncDto,
+    @Headers('x-evnotify-sync-retry') retry?: string,
+  ) {
     try {
-      return await this.logsService.syncData(akey, syncDto);
+      return await this.logsService.syncData(akey, syncDto, retry === '1');
     } catch (error) {
       if (error instanceof LogMissingSyncDataException) {
         throw new BadRequestException(error.message);
