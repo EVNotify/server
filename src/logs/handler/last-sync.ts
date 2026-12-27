@@ -5,10 +5,12 @@ import { LOG_DATA_SYNCED_EVENT } from '../entities/log.entity';
 import { LastSync } from '../schemas/last-sync.schema';
 import { Log } from '../schemas/log.schema';
 import { Sync } from '../schemas/sync.schema';
-import { Injectable } from '@nestjs/common';
+import { Injectable, Logger } from '@nestjs/common';
 
 @Injectable()
 export class LastSyncHandler {
+  private readonly logger = new Logger(LastSyncHandler.name);
+
   constructor(
     @InjectModel(LastSync.name) private lastSyncModel: Model<LastSync>,
     emitter: EventEmitter2,
@@ -18,38 +20,18 @@ export class LastSyncHandler {
     );
   }
 
-  private async getOrCreateLastSync(akey: string): Promise<LastSync> {
-    const log = await this.lastSyncModel.findOne({
-      akey,
-    });
-
-    if (log) {
-      return log;
-    }
-
-    return await this.lastSyncModel.create({
-      akey,
-    });
-  }
-
-  private async updateLastSync(lastSync: LastSync, data: Sync) {
-    Object.keys(data).forEach((key) => {
-      if (Object.prototype.hasOwnProperty.call(data, key)) {
-        lastSync[key] = data[key];
-      }
-    });
-
-    await this.lastSyncModel.updateOne(
-      {
-        akey: lastSync.akey,
-      },
-      lastSync,
-    );
-  }
-
   async handleSyncEvent(payload: { log: Log; sync: Sync }) {
-    const lastSync = await this.getOrCreateLastSync(payload.log.akey);
-
-    await this.updateLastSync(lastSync, payload.sync);
+    try {
+      // A new account's first uploads can arrive together, so create or update
+      // the entry in one step.
+      await this.lastSyncModel.updateOne(
+        { akey: payload.log.akey },
+        { $set: payload.sync },
+        { upsert: true },
+      );
+    } catch (error) {
+      // Nothing awaits this listener. A rejection would stop the server.
+      this.logger.error('Last sync could not be updated', error);
+    }
   }
 }
