@@ -118,6 +118,7 @@ describe('LogsController', () => {
     const dto = new SyncDto();
 
     dto.socDisplay = 80;
+    syncTimestamp = new Date();
 
     const response = await controller.syncData(testAccount.akey, dto);
 
@@ -141,7 +142,6 @@ describe('LogsController', () => {
     expect(response[0]).toHaveProperty('currentSOC', 80);
     expect(response[0]).toHaveProperty('updatedAt');
     logId = response[0].id;
-    syncTimestamp = response[0].updatedAt;
   });
 
   it('should be able to filter out log in list', async () => {
@@ -192,7 +192,7 @@ describe('LogsController', () => {
     expect(response).toBeInstanceOf(LastSyncDto);
     expect(response).toHaveProperty('updatedAt');
     expect(response).toHaveProperty('socDisplay', 80);
-    expect(new Date(response.updatedAt).getTime()).toBeGreaterThan(
+    expect(new Date(response.updatedAt).getTime()).toBeGreaterThanOrEqual(
       syncTimestamp.getTime(),
     );
   });
@@ -204,7 +204,7 @@ describe('LogsController', () => {
     expect(response).toBeInstanceOf(LastSyncDto);
     expect(response).toHaveProperty('updatedAt');
     expect(response).toHaveProperty('socDisplay', 80);
-    expect(new Date(response.updatedAt).getTime()).toBeGreaterThan(
+    expect(new Date(response.updatedAt).getTime()).toBeGreaterThanOrEqual(
       syncTimestamp.getTime(),
     );
   });
@@ -331,9 +331,9 @@ describe('LogsController', () => {
     const dto = new SyncDto();
 
     dto.socDisplay = 81;
+    syncTimestamp = new Date();
 
     await controller.syncData(testAccount.akey, dto);
-    syncTimestamp = new Date();
   });
 
   it('should contain two history records', async () => {
@@ -355,7 +355,7 @@ describe('LogsController', () => {
     expect(response).toBeInstanceOf(LastSyncDto);
     expect(response).toHaveProperty('updatedAt');
     expect(response).toHaveProperty('socDisplay', 81);
-    expect(new Date(response.updatedAt).getTime()).toBeGreaterThan(
+    expect(new Date(response.updatedAt).getTime()).toBeGreaterThanOrEqual(
       syncTimestamp.getTime(),
     );
   });
@@ -367,7 +367,7 @@ describe('LogsController', () => {
     expect(response).toBeInstanceOf(LastSyncDto);
     expect(response).toHaveProperty('updatedAt');
     expect(response).toHaveProperty('socDisplay', 81);
-    expect(new Date(response.updatedAt).getTime()).toBeGreaterThan(
+    expect(new Date(response.updatedAt).getTime()).toBeGreaterThanOrEqual(
       syncTimestamp.getTime(),
     );
   });
