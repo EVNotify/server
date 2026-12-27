@@ -77,9 +77,10 @@ describe('LastSyncHandler', () => {
 
   it('logs a database error instead of rejecting', async () => {
     const logged = jest.spyOn(Logger.prototype, 'error').mockImplementation();
-    jest.spyOn(model, 'updateOne').mockImplementation(() => {
-      throw new Error('database unavailable');
-    });
+    // Reject like a real write, so the test fails if the handler stops awaiting.
+    jest
+      .spyOn(model, 'updateOne')
+      .mockRejectedValueOnce(new Error('database unavailable'));
 
     await expect(sync({ socDisplay: 60 })).resolves.toBeUndefined();
     expect(logged).toHaveBeenCalledTimes(1);
