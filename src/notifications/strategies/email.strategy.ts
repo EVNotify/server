@@ -1,53 +1,88 @@
-import { Injectable } from "@nestjs/common";
-import { StrategyInterface } from "./strategy.interface";
-import { Log } from "src/logs/schemas/log.schema";
-import { Sync } from "src/logs/schemas/sync.schema";
-import { SettingDto } from "src/settings/dto/setting.dto";
-import { NOTIFICATION_EVENT } from "../entities/notification-event.entity";
-import { Resend } from "resend";
-import { TemplateCacheService } from "../templates/template-cache.service";
-import { TranslatorService } from "src/translator/translator.service";
-import { LANGUAGES } from "src/settings/entities/language.entity";
-import { AccountService } from "src/account/account.service";
+import { Injectable } from '@nestjs/common';
+import { AccountService } from '../../account/account.service';
+import { TranslatorService } from '../../translator/translator.service';
+import { NotificationText } from '../templates/notification-text';
+import { TemplateCacheService } from '../templates/template-cache.service';
+import {
+  DeliveryContext,
+  DeliveryResult,
+  failure,
+  retryAfter,
+  StrategyInterface,
+} from './strategy.interface';
 
 @Injectable()
-export class EmailStrategy implements StrategyInterface {
-  resendInstance: Resend;
-
+export class EmailStrategy implements StrategyInterface<string> {
   constructor(
-    private readonly accountService: AccountService,
+    private readonly accounts: AccountService,
     private readonly translator: TranslatorService,
-    private readonly templateCache: TemplateCacheService,
-  ) {
-    this.resendInstance = new Resend(process.env.RESEND_API_KEY)
-  }
+    private readonly templates: TemplateCacheService,
+    private readonly text: NotificationText,
+  ) {}
 
-  async sendIfApplicable(event: NOTIFICATION_EVENT, settings: SettingDto, log: Log, sync: Sync): Promise<void> {
-    if (!settings.email) {
-      return;
-    }
-
-    const template = this.templateCache.getTemplate(event.toLowerCase(), settings.language);
-
+  async send(context: DeliveryContext<string>): Promise<DeliveryResult> {
+    const { intent, destination, deliveryId, language } = context;
+    const event = intent.eventType.toLowerCase();
+    const template = this.templates.getTemplate(event, language);
     if (!template) {
-      return;
+      return { status: 'permanent', category: 'missing_template' };
     }
-
-    let data = {};
-
-    if (event == NOTIFICATION_EVENT.THRESHOLD_REACHED) {
-      const { token } = await this.accountService.findOne(log.akey);
-
-      data = { soc: sync.socDisplay || sync.socBMS, akey: log.akey, token };
+    if (!process.env.RESEND_API_KEY || !process.env.MAIL_SENDER_ADDRESS) {
+      return { status: 'permanent', category: 'configuration' };
     }
-
-    const subject = this.translator.translate('email_subject_' + event.toLowerCase(), settings.language, data);
-
-    this.resendInstance.emails.send({
-      from: process.env.MAIL_SENDER_ADDRESS,
-      to: settings.email,
-      subject,
-      html: template(data),
-    });
+    const account = await this.accounts.findOne(intent.akey);
+    if (!account || !account._id?.equals(intent.accountId)) {
+      return { status: 'permanent', category: 'account_unavailable' };
+    }
+    const data = {
+      ...intent.values,
+      akey: intent.akey,
+      token: account.token,
+      message: this.text.message(intent, language),
+    };
+    try {
+      const response = await fetch('https://api.resend.com/emails', {
+        method: 'POST',
+        signal: context.signal,
+        headers: {
+          Authorization: 'Bearer ' + process.env.RESEND_API_KEY,
+          'Content-Type': 'application/json',
+          'Idempotency-Key': deliveryId,
+        },
+        body: JSON.stringify({
+          from: process.env.MAIL_SENDER_ADDRESS,
+          to: destination,
+          subject: this.translator.translate(
+            'email_subject_' + event,
+            language,
+            data,
+          ),
+          html: template(data),
+        }),
+      });
+      const delay = retryAfter(response.headers.get('retry-after'));
+      if (!response.ok) {
+        return failure(response.status, delay);
+      }
+      const result = (await response.json()) as {
+        id?: string;
+        error?: { name?: string; statusCode?: number };
+      };
+      if (result.error) {
+        return failure(
+          result.error.name === 'rate_limit_exceeded'
+            ? 429
+            : result.error.statusCode,
+          delay,
+        );
+      }
+      return result.id
+        ? { status: 'accepted' }
+        : { status: 'retry', category: 'invalid_provider_response' };
+    } catch (error) {
+      return context.signal?.aborted
+        ? { status: 'retry', category: 'timeout' }
+        : failure(error?.statusCode);
+    }
   }
 }

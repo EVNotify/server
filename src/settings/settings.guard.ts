@@ -8,6 +8,7 @@ import { Reflector } from '@nestjs/core';
 import { plainToInstance } from 'class-transformer';
 import { validate } from 'class-validator';
 import { FIELD_TYPE_SETTINGS } from './decorators/settings-field.decorator';
+import { notificationEventPatch } from './notification-events';
 import { FIELDS, SettingDto } from './dto/setting.dto';
 
 @Injectable()
@@ -25,7 +26,7 @@ export class SettingsGuard implements CanActivate {
 
     const req = context.switchToHttp().getRequest();
     const sourceData = {
-      ...{[(req.params || {}).field]: null},
+      ...{ [(req.params || {}).field]: null },
       ...(req.body || {}),
     };
 
@@ -37,6 +38,10 @@ export class SettingsGuard implements CanActivate {
       throw new BadRequestException(
         'One or more setting fields must be specified within request params or body',
       );
+    }
+
+    if (req.body) {
+      notificationEventPatch(req.body.notificationEvents, req.body.logSummary);
     }
 
     const dto = plainToInstance(SettingDto, sourceData);

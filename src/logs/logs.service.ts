@@ -1,4 +1,8 @@
-import { Injectable } from '@nestjs/common';
+import { Injectable, Logger } from '@nestjs/common';
+import { randomUUID } from 'crypto';
+import { NotificationIntake } from '../notifications/delivery/notification-intake';
+import { duplicateKey } from '../notifications/delivery/notification-policy';
+import { MetadataHandler } from './handler/metadata';
 import { EventEmitter2 } from '@nestjs/event-emitter';
 import { InjectModel } from '@nestjs/mongoose';
 import { Model, Types } from 'mongoose';
@@ -25,11 +29,15 @@ import { LogRequiresPremiumException } from './exceptions/log-requires-premium.e
 
 @Injectable()
 export class LogsService {
+  private readonly logger = new Logger(LogsService.name);
+
   constructor(
     @InjectModel(Log.name) private logModel: Model<Log>,
     @InjectModel(LastSync.name) private lastSyncModel: Model<LastSync>,
     private readonly premiumService: PremiumService,
     private readonly eventEmitter: EventEmitter2,
+    private readonly metadata: MetadataHandler,
+    private readonly notifications: NotificationIntake,
   ) {}
 
   private removeUnsetSyncFields(sync: Sync): Sync {
@@ -42,37 +50,105 @@ export class LogsService {
     return sync;
   }
 
-  private async currentLog(akey: string, syncDto: SyncDto): Promise<Log> {
-    const log = await this.logModel.findOne(
-      {
-        akey,
-        status: STATUS.RUNNING,
-        updatedAt: {
-          $gt: new Date(
-            new Date().getTime() - LOG_OUTDATED_SECONDS_TIMEOUT * 1000,
-          ),
-        },
-      },
-      null,
-      { sort: { startDate: 'desc' } },
-    );
+  private logIndexes?: Promise<void>;
 
-    if (!log) {
-      return await this.logModel.create({ akey });
-    } else {
-      if (syncDto.charging != null && log.type == TYPE.UNKNOWN) {
-        log.type = syncDto.charging ? TYPE.CHARGE : TYPE.DRIVE;
-        await log.save();
-      } else if (syncDto.charging && log.type != TYPE.CHARGE || syncDto.charging == false && log.type != TYPE.DRIVE) {
-        log.status = STATUS.FINISHED;
-        await log.save();
-        this.eventEmitter.emit(LOG_FINISHED_EVENT, log);
+  private versionFilter(log: Log) {
+    return {
+      _id: log._id,
+      status: STATUS.RUNNING,
+      __v: log.__v ?? { $exists: false },
+    };
+  }
 
-        return await this.logModel.create({ akey });
+  private async currentLog(akey: string, now: Date): Promise<Log | null> {
+    this.logIndexes ??= this.logModel
+      .createIndexes()
+      .then(() => undefined)
+      .catch((error) => {
+        this.logIndexes = undefined;
+        throw error;
+      });
+    await this.logIndexes;
+
+    const cutoff = new Date(+now - LOG_OUTDATED_SECONDS_TIMEOUT * 1000);
+    const active = await this.logModel
+      .findOne({ akey, notificationActive: true })
+      .lean();
+    if (active) {
+      if (active.status !== STATUS.RUNNING) {
+        // Older servers finish sessions without clearing the active marker.
+        await this.logModel.updateOne(
+          { _id: active._id, status: { $ne: STATUS.RUNNING } },
+          { $unset: { notificationActive: 1 } },
+          { timestamps: false },
+        );
+        return null;
       }
+      if (active.updatedAt > cutoff) {
+        return active;
+      }
+      await this.finishSession(active, 'timeout', now);
+      return null;
     }
 
-    return log;
+    const legacy = await this.logModel
+      .findOne(
+        { akey, status: STATUS.RUNNING, updatedAt: { $gt: cutoff } },
+        null,
+        { sort: { startDate: 'desc' } },
+      )
+      .lean();
+    try {
+      if (legacy) {
+        return await this.logModel
+          .findOneAndUpdate(
+            this.versionFilter(legacy),
+            { $set: { notificationActive: true } },
+            { new: true, timestamps: false },
+          )
+          .lean();
+      }
+      return (
+        await this.logModel.create({ akey, notificationActive: true })
+      ).toObject();
+    } catch (error) {
+      if (duplicateKey(error)) {
+        return null;
+      }
+      throw error;
+    }
+  }
+
+  async finishSession(
+    log: Log,
+    reason: 'transition' | 'timeout',
+    now = new Date(),
+  ) {
+    const finished = await this.logModel
+      .findOneAndUpdate(
+        this.versionFilter(log),
+        {
+          $set: {
+            ...this.metadata.endMetadata(log, now),
+            status: STATUS.FINISHED,
+            notificationFinishReason: reason,
+            notificationFinishedPending: true,
+          },
+          $unset: { notificationActive: 1 },
+          $inc: { __v: 1 },
+        },
+        { new: true },
+      )
+      .lean();
+    if (finished) {
+      try {
+        await this.notifications.finished(finished);
+      } catch {
+        // The pending marker lets the recovery scan retry this session.
+        this.logger.warn('Session notification deferred to recovery');
+      }
+      this.eventEmitter.emit(LOG_FINISHED_EVENT, finished);
+    }
   }
 
   async lastSync(akey: string): Promise<LastSyncDto> {
@@ -145,7 +221,7 @@ export class LogsService {
     const logs = this.logModel
       .find({ akey })
       .select('-history')
-      .sort({startDate: 'desc'});
+      .sort({ startDate: 'desc' });
 
     if (type != null) {
       logs.where({ type });
@@ -162,7 +238,7 @@ export class LogsService {
         logsToReturn.push(log);
       }
     });
-    
+
     return Promise.resolve(logsToReturn.map((log) => new LogDto(log)));
   }
 
@@ -186,7 +262,11 @@ export class LogsService {
     return Promise.resolve(new LogDto(log));
   }
 
-  async findOneWithHistory(akey: string, id: string, type: HISTORY_TYPE = HISTORY_TYPE.ALL): Promise<Sync[]> {
+  async findOneWithHistory(
+    akey: string,
+    id: string,
+    type: HISTORY_TYPE = HISTORY_TYPE.ALL,
+  ): Promise<Sync[]> {
     let history = [];
 
     const logStatus = await this.logModel
@@ -220,7 +300,7 @@ export class LogsService {
       case HISTORY_TYPE.LOCATION_DATA:
         const logWithLocationHistory = await this.logModel.aggregate([
           {
-            $match: { akey, _id: new Types.ObjectId(id) }
+            $match: { akey, _id: new Types.ObjectId(id) },
           },
           {
             $project: {
@@ -231,14 +311,24 @@ export class LogsService {
                   as: 'entry',
                   cond: {
                     $and: [
-                      { $in: [{ $type: '$$entry.latitude' }, ['double', 'int', 'long']] },
-                      { $in: [{ $type: '$$entry.longitude' }, ['double', 'int', 'long']] },
+                      {
+                        $in: [
+                          { $type: '$$entry.latitude' },
+                          ['double', 'int', 'long'],
+                        ],
+                      },
+                      {
+                        $in: [
+                          { $type: '$$entry.longitude' },
+                          ['double', 'int', 'long'],
+                        ],
+                      },
                     ],
                   },
                 },
               },
-            }
-          }
+            },
+          },
         ]);
 
         history = logWithLocationHistory.map((entry) => entry.history)[0];
@@ -246,7 +336,7 @@ export class LogsService {
       case HISTORY_TYPE.BATTERY_DATA:
         const logWithBatteryHistory = await this.logModel.aggregate([
           {
-            $match: { akey, _id: new Types.ObjectId(id) }
+            $match: { akey, _id: new Types.ObjectId(id) },
           },
           {
             $project: {
@@ -257,15 +347,30 @@ export class LogsService {
                   as: 'entry',
                   cond: {
                     $or: [
-                      { $in: [{ $type: '$$entry.socDisplay' }, ['double', 'int', 'long']] },
-                      { $in: [{ $type: '$$entry.socBMS' }, ['double', 'int', 'long']] },
-                      { $in: [{ $type: '$$entry.dcBatteryPower' }, ['double', 'int', 'long']] },
+                      {
+                        $in: [
+                          { $type: '$$entry.socDisplay' },
+                          ['double', 'int', 'long'],
+                        ],
+                      },
+                      {
+                        $in: [
+                          { $type: '$$entry.socBMS' },
+                          ['double', 'int', 'long'],
+                        ],
+                      },
+                      {
+                        $in: [
+                          { $type: '$$entry.dcBatteryPower' },
+                          ['double', 'int', 'long'],
+                        ],
+                      },
                     ],
                   },
                 },
               },
-            }
-          }
+            },
+          },
         ]);
 
         history = logWithBatteryHistory.map((entry) => entry.history)[0];
@@ -287,7 +392,7 @@ export class LogsService {
         akey,
         _id: id,
       },
-      updateLogDto,
+      { $set: updateLogDto, $inc: { __v: 1 } },
       {
         new: true,
       },
@@ -296,41 +401,95 @@ export class LogsService {
     return Promise.resolve(new LogDto(log));
   }
 
-  async syncData(akey: string, syncDto: SyncDto, isRetry = false): Promise<void> {
+  async syncData(
+    akey: string,
+    syncDto: SyncDto,
+    isRetry = false,
+  ): Promise<void> {
     const sync = this.removeUnsetSyncFields(new Sync(syncDto));
 
     if (!Object.keys(sync).length) {
       throw new LogMissingSyncDataException();
     }
 
-    sync.timestamp = syncDto.timestamp || new Date().toISOString();
+    const receivedAt = new Date();
+    sync.timestamp = syncDto.timestamp || receivedAt.toISOString();
     const timedChargingSample = !!syncDto.timestamp && sync.charging != null;
-
-    // The original upload may already belong to a finished log.
-    if (
-      isRetry && timedChargingSample &&
-      (await this.logModel.exists({ akey, history: sync }))
-    ) {
-      return;
-    }
-
-    const log = await this.currentLog(akey, syncDto);
-
-    const result = await this.logModel.updateOne(
-      {
-        akey,
-        _id: log._id,
-        ...(timedChargingSample && { history: { $ne: sync } }),
-      },
-      {
-        $push: {
-          history: sync,
-        },
-      },
+    const sample = await this.notifications.capture(
+      akey,
+      randomUUID(),
+      sync,
+      receivedAt,
     );
+    const age = +receivedAt - +sample.sourceAt;
+    const fresh = age <= LOG_OUTDATED_SECONDS_TIMEOUT * 1000;
 
-    if (result.matchedCount) {
-      this.eventEmitter.emit(LOG_DATA_SYNCED_EVENT, { log, sync });
+    while (true) {
+      // The original upload may already belong to a finished log.
+      if (
+        isRetry &&
+        timedChargingSample &&
+        (await this.logModel.exists({ akey, history: sync }))
+      ) {
+        return;
+      }
+
+      const now = new Date();
+      const log = await this.currentLog(akey, now);
+      if (!log) {
+        continue;
+      }
+
+      const historical =
+        log.notificationLastLiveAt &&
+        (!fresh || sample.sourceAt <= log.notificationLastLiveAt);
+      const reportedType =
+        historical || sync.charging == null
+          ? log.type
+          : sync.charging
+            ? TYPE.CHARGE
+            : TYPE.DRIVE;
+      if (log.type !== TYPE.UNKNOWN && log.type !== reportedType) {
+        await this.finishSession(log, 'transition', now);
+        continue;
+      }
+
+      const updated = await this.logModel
+        .findOneAndUpdate(
+          {
+            ...this.versionFilter(log),
+            ...(timedChargingSample && { history: { $ne: sync } }),
+          },
+          {
+            $set: {
+              ...this.metadata.syncMetadata(log, sync),
+              type: reportedType,
+              notificationOwnerId: sample.accountId,
+            },
+            ...(fresh && { $max: { notificationLastLiveAt: sample.sourceAt } }),
+            $push: { history: sync, notificationSamples: sample },
+            $inc: { __v: 1 },
+          },
+          { new: true },
+        )
+        .lean();
+      if (updated) {
+        try {
+          await this.notifications.processAccount(akey);
+        } catch {
+          // The sample is saved. Failing the upload would make clients resend it.
+          this.logger.warn('Sample notifications deferred to recovery');
+        }
+        this.eventEmitter.emit(LOG_DATA_SYNCED_EVENT, { log: updated, sync });
+        return;
+      }
+      // Nothing matched: either the log changed, or it already has this sample.
+      if (
+        timedChargingSample &&
+        (await this.logModel.exists({ _id: log._id, history: sync }))
+      ) {
+        return;
+      }
     }
   }
 

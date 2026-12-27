@@ -124,3 +124,29 @@ $ npm run test:e2e
 # test coverage
 $ npm run test:cov
 ```
+
+## Notifications
+
+Telemetry uploads save eligible notification events to MongoDB. A background
+worker checks for due deliveries every 30 seconds. It sends email, Telegram, and
+push independently and retries temporary failures for up to 24 hours. An alert
+is eligible for its first attempt as soon as it is queued. A restart can cause
+a duplicate if the provider accepted a send before its result was saved.
+Resend uses a stable idempotency key to reduce that risk.
+
+- The server starts delivery automatically. Keep the existing MongoDB and
+  provider settings when upgrading, and stop the old sender before starting the
+  updated server. The first startup records a cutoff to prevent historical alerts
+  from being sent. Verify a threshold crossing with a test account after cutover.
+- Users choose alert types in `notificationEvents` and receive them through their
+  connected email, Telegram, and push destinations. Threshold alerts are enabled
+  by default. Charge-abort alerts, offline warnings, session summaries, and
+  weekly summaries require an opt-in. Weekly reports are scheduled for Monday
+  at 09:00 UTC. QR requests are unavailable.
+- Push uses the app's Firebase project, `evnotify-83da7`. Supply application-default
+  credentials with permission to send FCM messages. A staging deployment can
+  select its project through Firebase's standard `FIREBASE_CONFIG`. Verify
+  Firebase and APNs on consenting Android and iOS devices. The app must register
+  each installation explicitly.
+- Replicas share MongoDB delivery claims. Monitor overdue delivery age, expired
+  claims, retries, and permanent failures.

@@ -1,3 +1,7 @@
+import {
+  NotificationEventsDto,
+  NotificationPreference,
+} from '../notification-events';
 import { Prop, Schema, SchemaFactory } from '@nestjs/mongoose';
 import { Document, Types } from 'mongoose';
 import { CARS } from '../entities/car.entity';
@@ -20,6 +24,24 @@ export class Settings {
 
   @Prop({ default: true })
   logSummary: boolean;
+
+  @Prop({ type: Object })
+  notificationEvents?: NotificationEventsDto;
+
+  @Prop({ type: Object })
+  notificationOptedInAt?: Partial<Record<NotificationPreference, Date>>;
+
+  @Prop()
+  emailDestinationVersion?: string;
+
+  @Prop()
+  emailDestinationSince?: Date;
+
+  @Prop()
+  telegramDestinationVersion?: string;
+
+  @Prop()
+  telegramDestinationSince?: Date;
 
   @Prop({ default: SOC_THRESHOLD_DEFAULT })
   socThreshold: number;

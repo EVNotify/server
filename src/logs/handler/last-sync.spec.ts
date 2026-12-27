@@ -75,6 +75,19 @@ describe('LastSyncHandler', () => {
     expect(+after.updatedAt).toBeGreaterThan(+before.updatedAt);
   });
 
+  it('leaves the shared event data unchanged for other listeners', async () => {
+    // Uploads pass a Sync instance. Mongoose copies plain objects by itself.
+    const data = Object.assign(new Sync(), {
+      timestamp: new Date().toISOString(),
+      socDisplay: 60,
+    });
+    const original = { ...data };
+
+    await sync(data);
+
+    expect(data).toEqual(original);
+  });
+
   it('logs a database error instead of rejecting', async () => {
     const logged = jest.spyOn(Logger.prototype, 'error').mockImplementation();
     // Reject like a real write, so the test fails if the handler stops awaiting.

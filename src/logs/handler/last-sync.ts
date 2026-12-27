@@ -26,7 +26,9 @@ export class LastSyncHandler {
       // the entry in one step.
       await this.lastSyncModel.updateOne(
         { akey: payload.log.akey },
-        { $set: payload.sync },
+        // Mongoose removes unknown fields such as the timestamp from the object
+        // it gets, and other listeners still need them.
+        { $set: { ...payload.sync } },
         { upsert: true },
       );
     } catch (error) {

@@ -1,11 +1,12 @@
 import { Prop, Schema, SchemaFactory } from '@nestjs/mongoose';
-import { Document } from 'mongoose';
+import { Document, Types } from 'mongoose';
 import { AKEY_LENGTH, TOKEN_LENGTH } from '../dto/account.dto';
 
 export type AccountDocument = Account & Document;
 
 @Schema()
 export class Account {
+  _id?: Types.ObjectId;
   @Prop({
     required: true,
     unique: true,

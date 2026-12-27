@@ -11,6 +11,8 @@ import { Account, AccountSchema } from '../account/schemas/account.schema';
 import { HISTORY_TYPE } from '../logs/entities/history-type.entity';
 import { STATUS } from '../logs/entities/status.entity';
 import { TYPE } from '../logs/entities/type.entity';
+import { NotificationIntake } from '../notifications/delivery/notification-intake';
+import { MetadataHandler } from '../logs/handler/metadata';
 import { LogsService } from '../logs/logs.service';
 import { LastSync } from '../logs/schemas/last-sync.schema';
 import { Log, LogSchema } from '../logs/schemas/log.schema';
@@ -93,6 +95,12 @@ describe('TripNotify guest access', () => {
       {} as Model<LastSync>,
       premiumService,
       new EventEmitter2(),
+      new MetadataHandler(),
+      {
+        capture: jest.fn().mockResolvedValue({}),
+        processAccount: jest.fn(),
+        finished: jest.fn(),
+      } as unknown as NotificationIntake,
     );
     const module = await Test.createTestingModule({
       controllers: [TripNotifyController],
