@@ -401,10 +401,12 @@ export class LogsService {
     return Promise.resolve(new LogDto(log));
   }
 
-  async syncData(akey: string, syncDto: SyncDto): Promise<void> {
-    let sync = new Sync(syncDto);
-
-    sync = this.removeUnsetSyncFields(sync);
+  async syncData(
+    akey: string,
+    syncDto: SyncDto,
+    isRetry = false,
+  ): Promise<void> {
+    const sync = this.removeUnsetSyncFields(new Sync(syncDto));
 
     if (!Object.keys(sync).length) {
       throw new LogMissingSyncDataException();
@@ -412,6 +414,7 @@ export class LogsService {
 
     const receivedAt = new Date();
     sync.timestamp = syncDto.timestamp || receivedAt.toISOString();
+    const timedChargingSample = !!syncDto.timestamp && sync.charging != null;
     const sample = await this.notifications.capture(
       akey,
       randomUUID(),
@@ -422,6 +425,15 @@ export class LogsService {
     const fresh = age <= LOG_OUTDATED_SECONDS_TIMEOUT * 1000;
 
     while (true) {
+      // The original upload may already belong to a finished log.
+      if (
+        isRetry &&
+        timedChargingSample &&
+        (await this.logModel.exists({ akey, history: sync }))
+      ) {
+        return;
+      }
+
       const now = new Date();
       const log = await this.currentLog(akey, now);
       if (!log) {
@@ -444,7 +456,10 @@ export class LogsService {
 
       const updated = await this.logModel
         .findOneAndUpdate(
-          this.versionFilter(log),
+          {
+            ...this.versionFilter(log),
+            ...(timedChargingSample && { history: { $ne: sync } }),
+          },
           {
             $set: {
               ...this.metadata.syncMetadata(log, sync),
@@ -466,6 +481,13 @@ export class LogsService {
           this.logger.warn('Sample notifications deferred to recovery');
         }
         this.eventEmitter.emit(LOG_DATA_SYNCED_EVENT, { log: updated, sync });
+        return;
+      }
+      // Nothing matched: either the log changed, or it already has this sample.
+      if (
+        timedChargingSample &&
+        (await this.logModel.exists({ _id: log._id, history: sync }))
+      ) {
         return;
       }
     }
