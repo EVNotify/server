@@ -130,3 +130,5 @@ export class Log {
 }
 
 export const LogSchema = SchemaFactory.createForClass(Log);
+
+LogSchema.index({ akey: 1, status: 1, endDate: 1 });
