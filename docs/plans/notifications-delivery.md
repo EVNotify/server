@@ -47,9 +47,10 @@ plan first, then [event preferences and alerts](notifications-events.md), then
   `emitAsync()` or an explicitly awaited notification service call. Do not wait
   for external email or Telegram requests in the sync HTTP request.
 - Add recovery for persisted eligible logs whose intent was not accepted before
-  a crash. Run it on startup and once per minute using an overlapping persistent
-  checkpoint; recompute eligibility from stored ordered samples and use the same
-  unique occurrence key. Do not rely on in-memory event emission for recovery.
+  a crash. Run it on startup and once per minute over sessions with unprocessed
+  samples or a pending finish marker, using dedicated indexes; recompute
+  eligibility from stored ordered samples and use the same unique occurrence key.
+  A notification failure must not fail an upload whose sample is already saved. Do not rely on in-memory event emission for recovery.
 
 ### Per-channel delivery
 

@@ -28,7 +28,10 @@ const STALE_MS = LOG_OUTDATED_SECONDS_TIMEOUT * 1000;
 
 export interface NotificationSample {
   id: string;
+  // Reported time, capped at receipt because device clocks can run ahead.
   sourceAt?: Date;
+  // Reported time as stored in the session history.
+  recordedAt?: Date;
   receivedAt: Date;
   threshold?: number;
   soc?: number;
@@ -40,7 +43,8 @@ export interface NotificationSample {
 export class NotificationIntake implements OnApplicationBootstrap {
   private readonly logger = new Logger(NotificationIntake.name);
   private stateIndexes?: Promise<void>;
-  private recovering = false;
+  private logIndexes?: Promise<void>;
+  private recovery?: Promise<void>;
 
   constructor(
     @InjectModel(Log.name) private readonly logs: Model<Log>,
@@ -51,7 +55,8 @@ export class NotificationIntake implements OnApplicationBootstrap {
 
   async onApplicationBootstrap() {
     await this.store.control('notifications');
-    await this.recover();
+    // Building indexes on a large collection must not delay startup.
+    void this.recover();
   }
 
   async capture(
@@ -65,11 +70,15 @@ export class NotificationIntake implements OnApplicationBootstrap {
       this.store.owner(akey),
     ]);
     const configured = settings?.socThreshold;
-    const sourceAt = new Date(sync.timestamp);
+    const recordedAt = new Date(sync.timestamp);
+    const valid = Number.isFinite(+recordedAt);
     return {
       id,
       accountId,
-      sourceAt: Number.isFinite(+sourceAt) ? sourceAt : undefined,
+      sourceAt: valid
+        ? new Date(Math.min(+recordedAt, +receivedAt))
+        : undefined,
+      recordedAt: valid ? recordedAt : undefined,
       receivedAt,
       threshold:
         configured === undefined
@@ -108,7 +117,7 @@ export class NotificationIntake implements OnApplicationBootstrap {
   ): Promise<void> {
     if (sample.accountId && sample.sourceAt) {
       const age = +sample.receivedAt - +sample.sourceAt;
-      if (Number.isFinite(age) && age >= -30_000 && age <= STALE_MS) {
+      if (age <= STALE_MS) {
         if (await this.liveTelemetry(log, sample)) {
           await this.threshold(log, sample);
         }
@@ -130,17 +139,22 @@ export class NotificationIntake implements OnApplicationBootstrap {
     ) {
       return;
     }
-    const before = orderedSamples(log.history)
-      .filter((entry) => +new Date(entry.timestamp) < +sample.sourceAt)
-      .map(sampleSoc)
-      .filter((value) => value !== undefined);
-    if (
-      !before.length ||
-      before[0] >= sample.threshold ||
-      before[before.length - 1] >= sample.threshold
-    ) {
+    const before = orderedSamples(log.history).filter(
+      (entry) =>
+        +new Date(entry.timestamp) < +sample.recordedAt &&
+        sampleSoc(entry) !== undefined,
+    );
+    if (!before.length || sampleSoc(before[0]) >= sample.threshold) {
       return;
     }
+    // The crossing itself may have been uploaded too late to be live. Alert on
+    // the next live sample, but judge opt-ins by when the target was reached.
+    const crossing = before.find(
+      (entry) => sampleSoc(entry) >= sample.threshold,
+    );
+    const eligibleAt = crossing
+      ? new Date(Math.min(+new Date(crossing.timestamp), +sample.sourceAt))
+      : undefined;
     const logId = log._id.toString();
     if (log.thresholdReached) {
       return;
@@ -148,7 +162,8 @@ export class NotificationIntake implements OnApplicationBootstrap {
     const accepted = await this.store.accept(log.akey, sample.accountId, {
       eventType: Event.THRESHOLD_REACHED,
       occurrenceKey: logId,
-      eventAt: new Date(Math.min(+sample.sourceAt, +sample.receivedAt)),
+      eventAt: sample.sourceAt,
+      eligibleAt,
       logId,
       values: { soc: sample.soc },
     });
@@ -226,7 +241,7 @@ export class NotificationIntake implements OnApplicationBootstrap {
           eventType: Event.CHARGE_ABORTED,
           occurrenceKey: state.logId,
           logId: state.logId,
-          eventAt: new Date(Math.min(+sample.sourceAt, +sample.receivedAt)),
+          eventAt: sample.sourceAt,
           values: { soc: sample.soc, target: sample.threshold },
         });
       }
@@ -336,28 +351,31 @@ export class NotificationIntake implements OnApplicationBootstrap {
   }
 
   @Cron(CronExpression.EVERY_MINUTE)
-  async recover(now = new Date()) {
-    if (this.recovering) {
-      return;
-    }
-    this.recovering = true;
+  async recover(): Promise<void> {
+    this.recovery ??= this.scan().finally(() => {
+      this.recovery = undefined;
+    });
+    return this.recovery;
+  }
+
+  private async scan() {
     try {
-      const control = await this.store.control('notifications');
-      const since = new Date(
-        Math.max(
-          +control.activatedAt,
-          +(control.checkpointAt ?? control.activatedAt) - 5 * 60_000,
-        ),
-      );
+      // Without its indexes this query would read every stored session.
+      this.logIndexes ??= this.logs
+        .createIndexes()
+        .then(() => undefined)
+        .catch((error) => {
+          this.logIndexes = undefined;
+          throw error;
+        });
+      await this.logIndexes;
       const dirtyLogs = this.logs
         .find({
           $or: [
             { 'notificationSamples.0': { $exists: true } },
             { notificationFinishedPending: true },
-            { notificationActivityAt: { $gte: since, $lte: now } },
           ],
         })
-        .sort({ notificationActivityAt: 1 })
         .select('+notificationSamples +notificationFinishedPending')
         .lean();
       const processedAccounts = new Set<string>();
@@ -387,11 +405,8 @@ export class NotificationIntake implements OnApplicationBootstrap {
         .cursor()) {
         await this.flushState(state.accountId);
       }
-      await this.store.checkpoint(now);
     } catch {
       this.logger.error('Notification recovery scan failed');
-    } finally {
-      this.recovering = false;
     }
   }
 }

@@ -32,9 +32,6 @@ export class Log {
   @Prop()
   notificationFinishReason?: 'transition' | 'timeout';
 
-  @Prop()
-  notificationActivityAt?: Date;
-
   @Prop({ type: Types.ObjectId })
   notificationOwnerId?: Types.ObjectId;
 
@@ -162,9 +159,15 @@ LogSchema.index(
     partialFilterExpression: { notificationActive: true },
   },
 );
-LogSchema.index({ notificationActivityAt: 1 });
 LogSchema.index(
   { akey: 1, 'notificationSamples.0': 1 },
+  {
+    partialFilterExpression: { 'notificationSamples.0': { $exists: true } },
+  },
+);
+// The recovery scan covers all accounts, so it cannot use the akey index above.
+LogSchema.index(
+  { 'notificationSamples.0': 1 },
   {
     partialFilterExpression: { 'notificationSamples.0': { $exists: true } },
   },

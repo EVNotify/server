@@ -21,7 +21,12 @@ export class SettingsService {
   }
 
   async findOne(akey: string, field?: string): Promise<SettingDto> {
-    let settings = await this.settingsModel.findOne({ akey }).select(field);
+    // logSummary mirrors an event preference, so it needs both stored fields.
+    const projection =
+      field === 'logSummary' ? 'logSummary notificationEvents' : field;
+    let settings = await this.settingsModel
+      .findOne({ akey })
+      .select(projection);
     if (!settings) {
       await this.settingsModel.init();
       try {
@@ -32,17 +37,28 @@ export class SettingsService {
             upsert: true,
             new: true,
             setDefaultsOnInsert: true,
-            projection: field,
+            projection,
           },
         );
       } catch (error) {
         if (error?.code !== 11000) {
           throw error;
         }
-        settings = await this.settingsModel.findOne({ akey }).select(field);
+        settings = await this.settingsModel
+          .findOne({ akey })
+          .select(projection);
       }
     }
-    return new SettingDto(settings, !field || field === 'notificationEvents');
+    const dto = new SettingDto(
+      settings,
+      !field || field === 'notificationEvents' || field === 'logSummary',
+    );
+    if (field === 'logSummary') {
+      delete dto.notificationEvents;
+    } else if (field === 'notificationEvents') {
+      delete dto.logSummary;
+    }
+    return dto;
   }
 
   async update(

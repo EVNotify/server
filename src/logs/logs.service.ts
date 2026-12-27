@@ -1,4 +1,4 @@
-import { Injectable } from '@nestjs/common';
+import { Injectable, Logger } from '@nestjs/common';
 import { randomUUID } from 'crypto';
 import { NotificationIntake } from '../notifications/delivery/notification-intake';
 import { duplicateKey } from '../notifications/delivery/notification-policy';
@@ -29,6 +29,8 @@ import { LogRequiresPremiumException } from './exceptions/log-requires-premium.e
 
 @Injectable()
 export class LogsService {
+  private readonly logger = new Logger(LogsService.name);
+
   constructor(
     @InjectModel(Log.name) private logModel: Model<Log>,
     @InjectModel(LastSync.name) private lastSyncModel: Model<LastSync>,
@@ -73,7 +75,16 @@ export class LogsService {
       .findOne({ akey, notificationActive: true })
       .lean();
     if (active) {
-      if (active.updatedAt > cutoff && active.status === STATUS.RUNNING) {
+      if (active.status !== STATUS.RUNNING) {
+        // Older servers finish sessions without clearing the active marker.
+        await this.logModel.updateOne(
+          { _id: active._id, status: { $ne: STATUS.RUNNING } },
+          { $unset: { notificationActive: 1 } },
+          { timestamps: false },
+        );
+        return null;
+      }
+      if (active.updatedAt > cutoff) {
         return active;
       }
       await this.finishSession(active, 'timeout', now);
@@ -122,7 +133,6 @@ export class LogsService {
             status: STATUS.FINISHED,
             notificationFinishReason: reason,
             notificationFinishedPending: true,
-            notificationActivityAt: now,
           },
           $unset: { notificationActive: 1 },
           $inc: { __v: 1 },
@@ -133,9 +143,11 @@ export class LogsService {
     if (finished) {
       try {
         await this.notifications.finished(finished);
-      } finally {
-        this.eventEmitter.emit(LOG_FINISHED_EVENT, finished);
+      } catch {
+        // The pending marker lets the recovery scan retry this session.
+        this.logger.warn('Session notification deferred to recovery');
       }
+      this.eventEmitter.emit(LOG_FINISHED_EVENT, finished);
     }
   }
 
@@ -407,7 +419,7 @@ export class LogsService {
       receivedAt,
     );
     const age = +receivedAt - +sample.sourceAt;
-    const fresh = age >= -30_000 && age <= LOG_OUTDATED_SECONDS_TIMEOUT * 1000;
+    const fresh = age <= LOG_OUTDATED_SECONDS_TIMEOUT * 1000;
 
     while (true) {
       const now = new Date();
@@ -437,7 +449,6 @@ export class LogsService {
             $set: {
               ...this.metadata.syncMetadata(log, sync),
               type: reportedType,
-              notificationActivityAt: now,
               notificationOwnerId: sample.accountId,
             },
             ...(fresh && { $max: { notificationLastLiveAt: sample.sourceAt } }),
@@ -450,9 +461,11 @@ export class LogsService {
       if (updated) {
         try {
           await this.notifications.processAccount(akey);
-        } finally {
-          this.eventEmitter.emit(LOG_DATA_SYNCED_EVENT, { log: updated, sync });
+        } catch {
+          // The sample is saved. Failing the upload would make clients resend it.
+          this.logger.warn('Sample notifications deferred to recovery');
         }
+        this.eventEmitter.emit(LOG_DATA_SYNCED_EVENT, { log: updated, sync });
         return;
       }
     }

@@ -97,7 +97,7 @@ export class NotificationStore {
     }
   }
 
-  async checkpoint(date: Date, key = 'notifications'): Promise<void> {
+  async checkpoint(date: Date, key: string): Promise<void> {
     await this.controls.updateOne(
       { _id: key },
       { $max: { checkpointAt: date } },

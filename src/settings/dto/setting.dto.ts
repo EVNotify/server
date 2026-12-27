@@ -42,11 +42,12 @@ export const FIELDS = [
 
 export class SettingDto {
   constructor(settings?: Settings | null, includeEvents = false) {
-    this.logSummary = settings?.logSummary;
     if (includeEvents) {
       this.notificationEvents = effectiveNotificationEvents(
         settings?.notificationEvents,
       );
+      // Legacy alias: the stored default of true was never an opt-in.
+      this.logSummary = this.notificationEvents.logFinished;
     }
     this.socThreshold = settings?.socThreshold;
     this.language = settings?.language;

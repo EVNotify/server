@@ -40,9 +40,9 @@ Extend the existing authenticated `GET /settings/:akey` and
 - Add nested DTO validation and serialization, the settings-field allowlist
   entry, Swagger documentation, and selected-field GET support. Preserve the
   owner authentication and account isolation of the existing routes.
-- Keep the legacy `logSummary` field readable with its existing stored value and
-  default for compatibility. Its historical default of true is not consent to
-  new delivery. Explicit boolean PATCHes to `logSummary` also set
+- Keep the legacy `logSummary` field readable as an alias of the effective
+  `logFinished` preference, so clients can send a GET response back unchanged.
+  Its historical stored default of true is not consent to new delivery. Explicit boolean PATCHes to `logSummary` also set
   `notificationEvents.logFinished`; nested-only updates mirror that value into
   `logSummary`. Reject a PATCH that explicitly supplies contradictory values.
   Stored legacy values are never backfilled into an opt-in automatically.
@@ -73,7 +73,8 @@ Extend the existing authenticated `GET /settings/:akey` and
   it atomically only with a newer sample. Duplicate or delayed historical samples
   must not reset freshness, reopen a charge, or trigger an old stop.
 - A live sample is fresh if its timestamp is valid and no more than five minutes
-  old or 30 seconds in the future relative to server receipt. Preserve history
+  old relative to server receipt. Device clocks can run ahead, so treat a future
+  timestamp as the receipt time for notification decisions. Preserve history
   ingestion of other samples; exclude them from live notification decisions.
 - Emit `CHARGE_ABORTED` when fresh telemetry confirms `charging: false` after
   `charging: true`, and the latest valid SoC is below the threshold saved at stop

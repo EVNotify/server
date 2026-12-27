@@ -133,6 +133,7 @@ describe('notification settings, ingestion and delivery', () => {
     store = module.get(NotificationStore);
     worker = module.get(NotificationWorker);
     await worker.ready();
+    await intake.recover();
   }, 20_000);
 
   afterAll(async () => {
@@ -163,7 +164,7 @@ describe('notification settings, ingestion and delivery', () => {
       .set('Authorization', owner(first))
       .expect(200);
     expect(legacy.body).toMatchObject({
-      logSummary: true,
+      logSummary: false,
       notificationEvents: {
         thresholdReached: true,
         logFinished: false,
@@ -250,10 +251,9 @@ describe('notification settings, ingestion and delivery', () => {
       .spyOn(intake, 'processAccount')
       .mockRejectedValueOnce(new Error('interrupted'));
     const at = new Date();
-    await expect(
-      sync(user.akey, { charging: true, socDisplay: 70 }, at),
-    ).rejects.toThrow('interrupted');
+    await sync(user.akey, { charging: true, socDisplay: 70 }, at);
     failure.mockRestore();
+    expect(await intents.countDocuments({ akey: user.akey })).toBe(0);
     await Promise.all([
       intake.recover(),
       sync(user.akey, { charging: true, socDisplay: 70 }, at),
@@ -556,6 +556,189 @@ describe('notification settings, ingestion and delivery', () => {
     await worker.run();
     expect(email.send).toHaveBeenCalledTimes(0);
     expect(await deliveries.countDocuments({ status: 'skipped' })).toBe(1);
+  });
+
+  it('accepts its own settings response without opting into summaries', async () => {
+    const user = await account();
+    const path = '/settings/' + user.akey;
+    const http = request(app.getHttpServer());
+    const get = (url: string) =>
+      http.get(url).set('Authorization', owner(user)).expect(200);
+    const patch = (body: object) =>
+      http.patch(path).set('Authorization', owner(user)).send(body);
+    // Documents created before event preferences store this default.
+    await database
+      .model('Settings')
+      .updateOne({ akey: user.akey }, { logSummary: true }, { upsert: true });
+
+    const { body } = await get(path);
+    const echoed = await patch(body).expect(200);
+    expect(echoed.body).toEqual(body);
+    const legacy = await patch({ logSummary: body.logSummary }).expect(200);
+    expect(legacy.body.notificationEvents.logFinished).toBe(false);
+
+    await patch({ logSummary: true }).expect(200);
+    expect((await get(path + '/logSummary')).body).toEqual({
+      logSummary: true,
+    });
+  });
+
+  it('keeps accepting uploads after an older server finished the active session', async () => {
+    const user = await account();
+    await sync(user.akey, { charging: true, socDisplay: 20 });
+    const finished = await logModel.findOne({ akey: user.akey });
+    // Older servers do not know notificationActive and leave it set.
+    await logModel.updateOne(
+      { _id: finished._id },
+      { $set: { status: 'finished' } },
+    );
+    const lookups = jest.spyOn(logModel, 'findOne');
+    lookups.mockImplementation((...args) => {
+      if (lookups.mock.calls.length > 50) {
+        throw new Error('upload is looping');
+      }
+      return Model.findOne.apply(logModel, args);
+    });
+    try {
+      await tick();
+      await sync(user.akey, { charging: true, socDisplay: 21 });
+    } finally {
+      lookups.mockRestore();
+    }
+    const sessions = await logModel
+      .find({ akey: user.akey })
+      .select('+notificationActive')
+      .sort({ startDate: 1 })
+      .lean();
+    expect(
+      sessions.map((log) => [
+        log.status,
+        log.notificationActive,
+        log.history.length,
+      ]),
+    ).toEqual([
+      ['finished', undefined, 1],
+      ['running', true, 1],
+    ]);
+  });
+
+  it('saves samples and finishes sessions when notification work fails', async () => {
+    const user = await account();
+    await settings.update(user.akey, {
+      notificationEvents: { logFinished: true },
+    });
+    await tick();
+    await sync(user.akey, { charging: true, socDisplay: 20 });
+    await tick();
+    const failures = [
+      jest.spyOn(intake, 'finished').mockRejectedValueOnce(new Error('down')),
+      jest
+        .spyOn(intake, 'processAccount')
+        .mockRejectedValueOnce(new Error('down')),
+    ];
+    await sync(user.akey, { charging: false, socDisplay: 21 });
+    failures.forEach((failure) => failure.mockRestore());
+    const sessions = await logModel
+      .find({ akey: user.akey })
+      .sort({ startDate: 1 })
+      .lean();
+    expect(sessions.map((log) => [log.type, log.history.length])).toEqual([
+      [TYPE.CHARGE, 1],
+      [TYPE.DRIVE, 1],
+    ]);
+    const query = { akey: user.akey, eventType: Event.LOG_FINISHED };
+    expect(await intents.countDocuments(query)).toBe(0);
+    await intake.recover();
+    expect(await intents.countDocuments(query)).toBe(1);
+    expect(
+      await logModel.countDocuments({
+        akey: user.akey,
+        'notificationSamples.0': { $exists: true },
+      }),
+    ).toBe(0);
+  });
+
+  it('scans only sessions with pending notification work', async () => {
+    const user = await account();
+    await logModel.insertMany(
+      Array.from({ length: 200 }, () => ({
+        akey: user.akey,
+        status: 'finished',
+        type: TYPE.DRIVE,
+      })),
+    );
+    await logModel.create({
+      akey: user.akey,
+      status: 'finished',
+      notificationFinishedPending: true,
+    });
+    const find = jest.spyOn(logModel, 'find');
+    await intake.recover();
+    const [filter] = find.mock.calls[0] as unknown as [object];
+    find.mockRestore();
+    await logModel.create({
+      akey: user.akey,
+      status: 'finished',
+      notificationFinishedPending: true,
+    });
+    const plan = (await logModel
+      .find(filter)
+      .lean()
+      .explain('executionStats')) as unknown as {
+      executionStats: { nReturned: number; totalDocsExamined: number };
+    };
+    expect(plan.executionStats.nReturned).toBe(1);
+    expect(plan.executionStats.totalDocsExamined).toBeLessThanOrEqual(2);
+    await intake.recover();
+  });
+
+  it('alerts once on the next live sample after a late target crossing', async () => {
+    const user = await account();
+    const query = { akey: user.akey, eventType: Event.THRESHOLD_REACHED };
+    // Earlier than this suite's activation cutoff would count as historical.
+    await database
+      .collection('notificationcontrols')
+      .updateOne(
+        { _id: 'notifications' as never },
+        { $set: { activatedAt: new Date(Date.now() - 60 * 60_000) } },
+      );
+    const ago = (minutes: number) => new Date(Date.now() - minutes * 60_000);
+    await sync(user.akey, { charging: true, socDisplay: 60 }, ago(12));
+    await sync(user.akey, { charging: true, socDisplay: 72 }, ago(6));
+    expect(await intents.countDocuments(query)).toBe(0);
+    await sync(user.akey, { charging: true, socDisplay: 73 });
+    await tick();
+    await sync(user.akey, { charging: true, socDisplay: 74 });
+    const alerts = await intents.find(query).lean();
+    expect(alerts.map((alert) => alert.values)).toEqual([{ soc: 73 }]);
+  });
+
+  it('does not replay a target reached while alerts were disabled', async () => {
+    const user = await account();
+    await settings.update(user.akey, {
+      notificationEvents: { thresholdReached: false },
+    });
+    await crossing(user.akey);
+    await tick();
+    await settings.update(user.akey, {
+      notificationEvents: { thresholdReached: true },
+    });
+    await tick();
+    await sync(user.akey, { charging: true, socDisplay: 71 });
+    expect(await intents.countDocuments({ akey: user.akey })).toBe(0);
+  });
+
+  it('sends live alerts when the device clock runs ahead', async () => {
+    const user = await account();
+    const ahead = () => new Date(Date.now() + 10 * 60_000);
+    await sync(user.akey, { charging: true, socDisplay: 60 }, ahead());
+    await tick();
+    await sync(user.akey, { charging: true, socDisplay: 72 }, ahead());
+    const alerts = await intents.find({ akey: user.akey }).lean();
+    expect(alerts.map((alert) => alert.eventType)).toEqual([
+      Event.THRESHOLD_REACHED,
+    ]);
+    expect(+alerts[0].eventAt).toBeLessThanOrEqual(Date.now());
   });
 
   it('does not recover occurrences before deployment activation', async () => {
