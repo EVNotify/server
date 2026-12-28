@@ -7,15 +7,18 @@ import { Model } from 'mongoose';
 import * as request from 'supertest';
 import { AccountService } from '../account/account.service';
 import { PremiumService } from '../premium/premium.service';
+import { SyncDto } from './dto/sync.dto';
 import { STATUS } from './entities/status.entity';
 import { TYPE } from './entities/type.entity';
+import { LastSyncHandler } from './handler/last-sync';
 import { LogsModule } from './logs.module';
 import { Log } from './schemas/log.schema';
 
-describe('Charging upload retry header (HTTP)', () => {
+describe('Charging uploads (HTTP)', () => {
   let app: INestApplication;
   let accounts: AccountService;
   let logModel: Model<Log>;
+  let lastSyncHandler: LastSyncHandler;
 
   beforeAll(async () => {
     const module = await Test.createTestingModule({
@@ -40,6 +43,7 @@ describe('Charging upload retry header (HTTP)', () => {
     await app.init();
     accounts = module.get(AccountService);
     logModel = module.get(getModelToken(Log.name));
+    lastSyncHandler = module.get(LastSyncHandler);
   });
 
   afterAll(async () => {
@@ -84,5 +88,89 @@ describe('Charging upload retry header (HTTP)', () => {
 
     expect((await logModel.findById(drive._id)).status).toBe(driveStatus);
     expect(await logModel.countDocuments({ akey })).toBe(logCount);
+  });
+
+  it('keeps the charging observation independent of other uploads', async () => {
+    const { akey, token } = await accounts.create({
+      akey: accounts.akey(),
+      password: 'password',
+    });
+    const path = `/logs/${akey}`;
+    const authorization = `${akey} ${token}`;
+    const lastSyncWrites = jest.spyOn(lastSyncHandler, 'handleSyncEvent');
+
+    async function upload(data: Partial<SyncDto>) {
+      lastSyncWrites.mockClear();
+      await request(app.getHttpServer())
+        .post(path)
+        .set('Authorization', authorization)
+        .send(data)
+        .expect(204);
+      expect(lastSyncWrites).toHaveBeenCalledTimes(1);
+      await lastSyncWrites.mock.results[0].value;
+      const { body } = await request(app.getHttpServer())
+        .get(`${path}/last-sync`)
+        .set('Authorization', authorization)
+        .expect(200);
+      return body;
+    }
+
+    try {
+      const legacy = await upload({ charging: true, socDisplay: 58 });
+      expect(legacy).toMatchObject({ charging: true, socDisplay: 58 });
+      expect(legacy).not.toHaveProperty('chargingSnapshot');
+
+      const now = Date.now();
+      const firstAt = new Date(now - 20_000).toISOString();
+      const nextAt = new Date(now - 10_000).toISOString();
+      const first = await upload({
+        timestamp: firstAt,
+        charging: true,
+        socDisplay: 60,
+        dcBatteryPower: -25,
+      });
+      expect(first.chargingSnapshot).toEqual({
+        observedAt: firstAt,
+        charging: true,
+        socDisplay: 60,
+        dcBatteryPower: -25,
+      });
+
+      const location = await upload({ latitude: 51, longitude: 7 });
+      expect(location).toMatchObject({ latitude: 51, longitude: 7 });
+      expect(Date.parse(location.updatedAt)).toBeGreaterThan(
+        Date.parse(first.updatedAt),
+      );
+      expect(location.chargingSnapshot).toEqual(first.chargingSnapshot);
+
+      const partial = await upload({
+        timestamp: nextAt,
+        charging: true,
+        socDisplay: 61,
+      });
+      expect(partial.dcBatteryPower).toBe(-25);
+      expect(partial.chargingSnapshot).toEqual({
+        observedAt: nextAt,
+        charging: true,
+        socDisplay: 61,
+        dcBatteryPower: null,
+      });
+
+      const delayed = await upload({
+        timestamp: new Date(now - 30_000).toISOString(),
+        charging: true,
+        dcBatteryPower: -40,
+      });
+      expect(delayed.chargingSnapshot).toEqual(partial.chargingSnapshot);
+
+      const future = await upload({
+        timestamp: new Date(now + 3_600_000).toISOString(),
+        charging: true,
+        dcBatteryPower: -50,
+      });
+      expect(future.chargingSnapshot).toEqual(partial.chargingSnapshot);
+    } finally {
+      lastSyncWrites.mockRestore();
+    }
   });
 });
