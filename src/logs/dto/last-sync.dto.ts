@@ -1,5 +1,5 @@
 import { Prop } from '@nestjs/mongoose';
-import { LastSync } from '../schemas/last-sync.schema';
+import { ChargingSnapshot, LastSync } from '../schemas/last-sync.schema';
 import { SyncDto } from './sync.dto';
 
 export class LastSyncDto extends SyncDto {
@@ -30,10 +30,21 @@ export class LastSyncDto extends SyncDto {
     this.batteryMaxTemperature = lastSync?.batteryMaxTemperature;
     this.batteryInletTemperature = lastSync?.batteryInletTemperature;
     this.outsideTemperature = lastSync?.outsideTemperature;
+    const snapshot = lastSync?.chargingSnapshot;
+    if (snapshot) {
+      this.chargingSnapshot = {
+        observedAt: snapshot.observedAt,
+        charging: snapshot.charging,
+        socDisplay: snapshot.socDisplay,
+        dcBatteryPower: snapshot.dcBatteryPower,
+      };
+    }
   }
 
   akey: string;
 
   @Prop()
   updatedAt: Date;
+
+  chargingSnapshot?: ChargingSnapshot;
 }

@@ -330,7 +330,11 @@ export class LogsService {
     );
 
     if (result.matchedCount) {
-      this.eventEmitter.emit(LOG_DATA_SYNCED_EVENT, { log, sync });
+      this.eventEmitter.emit(LOG_DATA_SYNCED_EVENT, {
+        log,
+        sync,
+        observedAt: syncDto.timestamp,
+      });
     }
   }
 
